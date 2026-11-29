@@ -1,0 +1,222 @@
+import workerUrl from 'tesseract.js/dist/worker.min.js?url';
+import coreUrl from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
+import koreanUrl from '@tesseract.js-data/kor/4.0.0_best_int/kor.traineddata.gz?url';
+import englishUrl from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
+import fontUrl from '@expo-google-fonts/gowun-dodum/400Regular/GowunDodum_400Regular.ttf?url';
+
+const modelUrls = { kor: koreanUrl, eng: englishUrl };
+const startupProgress = {
+  'loading tesseract core': [0, 0.04],
+  'initializing tesseract': [0.04, 0.04],
+  'loading language traineddata': [0.08, 0.08],
+  'initializing api': [0.16, 0.04],
+};
+
+async function readAsset(url, label) {
+  let response;
+  try {
+    response = await fetch(url);
+    if (response.ok) return await response.arrayBuffer();
+  } catch (error) {
+    throw new Error(`${label} 파일을 불러올 수 없습니다. 앱을 다시 열어 주세요.`, { cause: error });
+  }
+  throw new Error(`${label} 파일을 불러올 수 없습니다 (HTTP ${response.status}). 앱을 다시 열어 주세요.`);
+}
+
+// Tesseract.js 7.0.0's public wrapper passes the same argument to both model
+// loading and initialization, but with local bytes those jobs need distinct
+// payloads. Using the pinned browser worker directly also lets us terminate it
+// when startup fails, before the public wrapper would return a handle.
+function createOcrWorker() {
+  const worker = new Worker(workerUrl);
+  let jobId = 0;
+
+  function run(action, payload, onProgress, transfers = [], timeout = 0) {
+    return new Promise((resolve, reject) => {
+      const id = ++jobId;
+      const timer = timeout ? setTimeout(() => {
+        finish(reject, new Error('문자 인식 엔진 초기화 시간이 초과되었습니다. 다시 시도해 주세요.'));
+      }, timeout) : undefined;
+      function finish(settle, value) {
+        clearTimeout(timer);
+        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+        settle(value);
+      }
+      worker.onerror = (event) => {
+        event.preventDefault();
+        finish(reject, new Error(event.message || '문자 인식 엔진이 중단되었습니다.'));
+      };
+      worker.onmessageerror = () => finish(reject, new Error('문자 인식 엔진의 응답을 읽을 수 없습니다.'));
+      worker.onmessage = ({ data }) => {
+        if (data.jobId !== id) return;
+        if (data.status === 'resolve') finish(resolve, data.data);
+        if (data.status === 'reject') finish(reject, new Error(data.data));
+        if (data.status === 'progress') {
+          try {
+            onProgress(data.data);
+          } catch (error) {
+            finish(reject, error);
+          }
+        }
+      };
+      try {
+        worker.postMessage({ workerId: 'scanner', jobId: id, action, payload }, transfers);
+      } catch (error) {
+        finish(reject, error);
+      }
+    });
+  }
+  return { run, terminate: () => worker.terminate() };
+}
+
+export async function recognizePages(images, language, onProgress, onPage) {
+  if (!['kor+eng', 'kor', 'eng'].includes(language)) throw new Error('지원하지 않는 인식 언어입니다.');
+  if (images.length === 0) {
+    onProgress?.(1);
+    return [];
+  }
+  let progress = 0;
+  function report(value) {
+    value = Math.min(1, value);
+    if (value > progress) {
+      progress = value;
+      onProgress?.(value);
+    }
+  }
+  onProgress?.(0);
+  const langs = await Promise.all(language.split('+').map(async (code) => ({
+    code,
+    data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델')),
+  })));
+  const worker = createOcrWorker();
+  try {
+    function reportStartup({ status, progress }) {
+      const range = startupProgress[status];
+      if (range) report(range[0] + range[1] * progress);
+    }
+    // The worker treats URLs not ending in "js" as directories.
+    const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
+    await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], 60_000);
+    await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
+      langs.map(({ data }) => data.buffer), 60_000);
+    await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], 60_000);
+    const results = [];
+    for (let i = 0; i < images.length; i++) {
+      const buffer = await images[i].arrayBuffer();
+      const result = await worker.run('recognize', {
+        image: new Uint8Array(buffer),
+        options: { tessedit_pageseg_mode: '3' },
+        output: { text: true, blocks: true },
+      }, ({ status, progress }) => {
+        if (status === 'recognizing text') report(0.2 + 0.8 * (i + 0.95 * progress) / images.length);
+      }, [buffer]);
+      const lines = [];
+      for (const block of result.blocks ?? []) {
+        for (const paragraph of block.paragraphs ?? []) {
+          for (const { text, bbox } of paragraph.lines ?? []) {
+            if (text.trim()) lines.push({ text: text.trim(), box: bbox });
+          }
+        }
+      }
+      const page = { text: result.text.trim(), lines };
+      results.push(page);
+      await onPage?.(i, page);
+      report(0.2 + 0.8 * (i + 1) / images.length);
+    }
+    return results;
+  } finally {
+    worker.terminate();
+  }
+}
+
+function safeName(title) {
+  const clean = title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim();
+  const name = Array.from(clean).slice(0, 100).join('').replace(/[ .]+$/, '') || '스캔 문서';
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)/i.test(name) ? `_${name}` : name;
+}
+
+function ocrText(page) {
+  return page.ocr?.text?.trim() ?? '';
+}
+
+function searchLines(page) {
+  const text = ocrText(page);
+  if (!text) return [];
+  const lines = page.ocr.lines;
+  const normalize = (value) => value.replace(/\s+/g, ' ').trim();
+  // Text edits take precedence over the original spatial information.
+  if (lines.length && normalize(lines.map((line) => line.text).join(' ')) === normalize(text)) return lines;
+  return text.split(/\r\n?|\n/).map((line) => ({ text: line }));
+}
+
+async function makePdf(doc) {
+  const {
+    PDFDocument, TextRenderingMode, beginText, endText, popGraphicsState,
+    pushGraphicsState, setTextRenderingMode,
+  } = await import('pdf-lib');
+  const pdf = await PDFDocument.create();
+  pdf.setTitle(doc.title);
+  let font;
+  for (const source of doc.pages) {
+    const image = await pdf.embedJpg(await source.image.arrayBuffer());
+    const { width, height } = image.scale(Math.min(1, 14400 / Math.max(image.width, image.height)));
+    const page = pdf.addPage([width, height]);
+    page.drawImage(image, { x: 0, y: 0, width, height });
+    const lines = searchLines(source);
+    if (!lines.length) continue;
+    if (!font) {
+      const [{ default: fontkit }, fontBytes] = await Promise.all([
+        import('@pdf-lib/fontkit'), readAsset(fontUrl, 'PDF 글꼴'),
+      ]);
+      pdf.registerFontkit(fontkit);
+      font = await pdf.embedFont(fontBytes, { subset: true });
+    }
+    const xScale = width / source.width;
+    const yScale = height / source.height;
+    const spacing = Math.min(18, height / (lines.length + 1));
+    // Tr is a text-state parameter: it is retained across BT/ET but scoped by q/Q.
+    page.pushOperators(pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible), endText());
+    for (const [index, { text, box }] of lines.entries()) {
+      const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+      if (!line) continue;
+      const x = box ? box.x0 * xScale : width * 0.05;
+      const y = box ? height - box.y1 * yScale : height - spacing * (index + 1);
+      const boxWidth = box ? (box.x1 - box.x0) * xScale : width * 0.9;
+      const boxHeight = box ? (box.y1 - box.y0) * yScale : spacing * 0.8;
+      const lineWidth = font.widthOfTextAtSize(line, 1);
+      const size = Math.max(0.1, Math.min(boxHeight, lineWidth > 0 ? boxWidth / lineWidth : boxHeight));
+      page.drawText(line, { x, y, size, font });
+    }
+    page.pushOperators(popGraphicsState());
+  }
+  return new Blob([await pdf.save()], { type: 'application/pdf' });
+}
+
+export async function exportDocument(doc, format) {
+  const basename = safeName(doc.title);
+  if (format === 'txt') {
+    const texts = doc.pages.map(ocrText).filter(Boolean);
+    if (!texts.length) throw new Error('내보낼 텍스트가 없습니다. 먼저 문자 인식을 실행하거나 텍스트를 입력해 주세요.');
+    return {
+      blob: new Blob([texts.join('\n\n')], { type: 'text/plain;charset=utf-8' }),
+      filename: `${basename}.txt`,
+    };
+  }
+  if (!doc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
+  if (format === 'pdf') return { blob: await makePdf(doc), filename: `${basename}.pdf` };
+  if (format === 'jpg') {
+    if (doc.pages.length === 1) return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
+    const { zip } = await import('fflate');
+    const entries = {};
+    const digits = Math.max(3, String(doc.pages.length).length);
+    for (const [index, page] of doc.pages.entries()) {
+      const number = String(index + 1).padStart(digits, '0');
+      entries[`${basename}-${number}.jpg`] = new Uint8Array(await page.image.arrayBuffer());
+    }
+    const bytes = await new Promise((resolve, reject) => {
+      zip(entries, { level: 0 }, (error, data) => error ? reject(error) : resolve(data));
+    });
+    return { blob: new Blob([bytes], { type: 'application/zip' }), filename: `${basename}.zip` };
+  }
+  throw new Error('지원하지 않는 내보내기 형식입니다.');
+}

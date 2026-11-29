@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { unzipSync } from 'fflate';
+import { chromium } from 'playwright-core';
+import { extractText } from 'unpdf';
+import { build, preview } from 'vite';
+
+async function videoFixture(path) {
+  const width = 320;
+  const height = 240;
+  const pixels = Buffer.alloc(width * height * 1.5, 128);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const paper = y >= 24 && y < 214 && x > 55 - y * 0.08 && x < 267 + y * 0.05;
+      const line = x > 74 && x < 238 - (y % 7) * 7 && y > 57 && y < 185 && y % 20 < 4;
+      pixels[y * width + x] = paper ? (line ? 36 : 231) : 42;
+    }
+  }
+  const header = Buffer.from(`YUV4MPEG2 W${width} H${height} F10:1 Ip A1:1 C420jpeg\n`);
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), pixels]);
+  await writeFile(path, Buffer.concat([header, ...Array(20).fill(frame)]));
+}
+
+async function photoFixtures(browser) {
+  const page = await browser.newPage();
+  const font = await readFile(new URL('../node_modules/@expo-google-fonts/gowun-dodum/400Regular/GowunDodum_400Regular.ttf', import.meta.url), 'base64');
+  try {
+    const images = await page.evaluate(async (bytes) => {
+      const font = new FontFace('FixtureKorean', `url(data:font/ttf;base64,${bytes})`);
+      document.fonts.add(await font.load());
+      const sheet = document.createElement('canvas');
+      sheet.width = 1280;
+      sheet.height = 960;
+      const ctx = sheet.getContext('2d');
+      ctx.fillStyle = '#263e36';
+      ctx.fillRect(0, 0, 1280, 960);
+      ctx.fillStyle = '#faf8f0';
+      ctx.beginPath();
+      ctx.moveTo(165, 82);
+      ctx.lineTo(1140, 106);
+      ctx.lineTo(1170, 871);
+      ctx.lineTo(125, 849);
+      ctx.fill();
+      ctx.fillStyle = '#15231c';
+      ctx.font = 'bold 79px Arial';
+      ctx.fillText('ARCHIVE COPY', 270, 310);
+      ctx.font = '76px FixtureKorean';
+      ctx.fillText('서울 도서관', 270, 465);
+      ctx.font = '53px Arial';
+      ctx.fillText('DOCUMENT SCAN 2746', 270, 605);
+      ctx.fillStyle = '#5f9b68';
+      ctx.fillRect(270, 666, 330, 14);
+      const documentPhoto = sheet.toDataURL('image/png').split(',')[1];
+      sheet.width = 1040;
+      sheet.height = 690;
+      ctx.fillStyle = '#243e34';
+      ctx.fillRect(0, 0, 1040, 690);
+      ctx.fillStyle = '#f8f5eb';
+      ctx.fillRect(70, 45, 900, 598);
+      const spine = ctx.createLinearGradient(493, 0, 563, 0);
+      spine.addColorStop(0, '#f8f5eb');
+      spine.addColorStop(0.5, '#6e695f');
+      spine.addColorStop(1, '#f8f5eb');
+      ctx.fillStyle = spine;
+      ctx.fillRect(493, 45, 70, 598);
+      for (const [i, x] of [113, 582].entries()) {
+        ctx.fillStyle = i ? '#973443' : '#226a54';
+        ctx.fillRect(x, 75, 302, 16);
+        ctx.fillStyle = '#1c2720';
+        ctx.font = 'bold 42px Arial';
+        ctx.fillText(i ? 'RIGHT PAGE' : 'LEFT PAGE', x, 163);
+        ctx.font = '22px Arial';
+        for (let row = 0; row < 11; row++) ctx.fillText('Reading journal notes', x, 210 + row * 32);
+      }
+      return [documentPhoto, sheet.toDataURL('image/png').split(',')[1]];
+    }, font);
+    return images.map((buffer, i) => ({ buffer: Buffer.from(buffer, 'base64'), mimeType: 'image/png', name: i ? 'book.png' : 'archive.png' }));
+  } finally { await page.close(); }
+}
+
+async function download(page, dialog, format) {
+  await dialog.getByRole('button', { name: format }).click();
+  const link = dialog.getByRole('link', { name: '파일 저장' });
+  try {
+    await link.waitFor({ timeout: 5000 });
+  } catch (error) {
+    const status = await dialog.locator('.inline-message').textContent();
+    throw new Error(`${format}: ${status}`, { cause: error });
+  }
+  const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+  return { name: file.suggestedFilename(), bytes: await readFile(await file.path()) };
+}
+
+async function screenshot(page, name) {
+  if (!process.env.CAPTURE_SCREENSHOTS) return;
+  await mkdir('test-results', { recursive: true });
+  await page.screenshot({ path: `test-results/${name}.png`, animations: 'disabled' });
+}
+
+test('installed build: offline image and book scans, bilingual OCR, searchable exports and camera capture', { timeout: 45_000 }, async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'skunk-scan-test-'));
+  const outDir = join(work, 'site');
+  const feed = join(work, 'document.y4m');
+  let server;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    if (server) await new Promise((resolve) => {
+      server.httpServer.close(resolve);
+      server.httpServer.closeAllConnections();
+    });
+    await rm(work, { recursive: true, force: true });
+  });
+  await Promise.all([build({ logLevel: 'error', build: { outDir, emptyOutDir: true } }), videoFixture(feed)]);
+  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await chromium.launch({
+    executablePath: process.env.BROWSER_PATH || undefined,
+    headless: true,
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${feed}`],
+  });
+  const [documentPhoto, bookPhoto] = await photoFixtures(browser);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (entry) => { if (entry.type() === 'error') t.diagnostic(entry.text()); });
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+  await screenshot(page, 'scanner-home');
+  await context.setOffline(true);
+  await page.reload();
+
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  let dialog = page.getByRole('dialog');
+  await dialog.locator('input[type=file]').setInputFiles(documentPhoto);
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.getByRole('heading', { name: 'archive' }).waitFor();
+  const previewImage = page.locator('.page-preview img');
+  const cropWidth = Number(await previewImage.getAttribute('width'));
+  const cropHeight = Number(await previewImage.getAttribute('height'));
+  assert.ok(cropWidth > 900 && cropWidth < 1100 && cropHeight > 690 && cropHeight < 860, `cropped JPEG size: ${cropWidth}×${cropHeight}`);
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  await dialog.getByLabel('색상').selectOption('gray');
+  await dialog.locator('.result-stage canvas').waitFor();
+  await dialog.getByRole('button', { name: '보정 저장' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  const colorDelta = await previewImage.evaluate(async (img) => {
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 72;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, 72, 72);
+    const pixels = ctx.getImageData(0, 0, 72, 72).data;
+    let delta = 0;
+    for (let i = 0; i < pixels.length; i += 4) delta = Math.max(delta, Math.abs(pixels[i] - pixels[i + 1]), Math.abs(pixels[i] - pixels[i + 2]));
+    return delta;
+  });
+  assert.ok(colorDelta <= 2, `gray filter left a color delta of ${colorDelta}`);
+
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+  await dialog.getByText('문자 인식을 완료했어요.', { exact: true }).waitFor({ timeout: 15_000 });
+  const recognized = await dialog.getByLabel('현재 페이지 텍스트').inputValue();
+  assert.match(recognized, /ARCHIVE COPY/i);
+  assert.match(recognized.replace(/\s/g, ''), /서울도서관/);
+  await dialog.getByRole('button', { name: '닫기' }).click();
+
+  await page.getByRole('button', { name: '사진 추가' }).click();
+  await dialog.getByText('책 · 두 장', { exact: true }).click();
+  await dialog.locator('input[type=file]').setInputFiles(bookPhoto);
+  await dialog.getByRole('button', { name: '완료 · 2장' }).click();
+  await page.getByRole('button', { name: /^3페이지/ }).waitFor();
+  const bookWidth = Number(await previewImage.getAttribute('width'));
+  assert.ok(bookWidth > 365 && bookWidth < 520, `book crop width: ${bookWidth}`);
+  await screenshot(page, 'scanner-book');
+
+  await page.getByRole('button', { name: '내보내기' }).click();
+  const pdf = await download(page, dialog, /PDF 문서/);
+  const extracted = await extractText(new Uint8Array(pdf.bytes), { mergePages: true });
+  assert.equal(extracted.totalPages, 3);
+  assert.match(extracted.text, /ARCHIVE COPY/i);
+  assert.match(extracted.text.replace(/\s/g, ''), /서울도서관/);
+  const jpg = await download(page, dialog, /JPG 이미지/);
+  assert.deepEqual(Object.keys(unzipSync(jpg.bytes)), ['archive-001.jpg', 'archive-002.jpg', 'archive-003.jpg']);
+  const txt = await download(page, dialog, /텍스트 파일/);
+  assert.equal(txt.bytes.toString('utf8'), recognized);
+  await dialog.getByRole('button', { name: '닫기' }).click();
+
+  await page.reload();
+  await page.getByRole('button', { name: /^3페이지/ }).waitFor();
+  await page.locator('.back-link').click();
+  await page.getByRole('searchbox').fill('도서관');
+  await page.getByRole('button', { name: /archive/ }).waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+
+  const mobile = await browser.newContext({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true });
+  await mobile.grantPermissions(['camera'], { origin });
+  const phone = await mobile.newPage();
+  phone.setDefaultTimeout(7000);
+  await phone.goto(origin);
+  await phone.getByRole('heading', { name: '내 보관함' }).waitFor();
+  assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth === window.innerWidth));
+  await screenshot(phone, 'scanner-mobile');
+  await phone.getByRole('navigation', { name: '빠른 스캔' }).getByRole('button', { name: '카메라 스캔' }).tap();
+  dialog = phone.getByRole('dialog');
+  await dialog.getByRole('button', { name: '카메라 켜기' }).tap();
+  await dialog.locator('.camera-outline:not([hidden])').waitFor();
+  await dialog.getByLabel('자동 촬영').check();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  await dialog.getByText('페이지를 넘기면 다음 장을 촬영합니다.').waitFor();
+  await delay(1000); // Hold the same feed past another full stable-frame window.
+  await dialog.getByRole('button', { name: '완료 · 1장' }).tap();
+  await phone.getByRole('img', { name: '스캔 문서 1페이지' }).waitFor();
+  assert.equal(await phone.locator('.page-row').count(), 1);
+  await mobile.close();
+});
