@@ -40,6 +40,12 @@ export function dialogHeader(title, subtitle = '') {
     <button type="button" class="icon-button" data-close aria-label="닫기">${icon('x')}</button></header>`;
 }
 
+export function requestDialogClose(dialog) {
+  if (!dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) return false;
+  dialog.close();
+  return true;
+}
+
 export function openDialog(className, content, onClose) {
   const previous = document.activeElement;
   const dialog = document.createElement('dialog');
@@ -47,7 +53,7 @@ export function openDialog(className, content, onClose) {
   dialog.setAttribute('aria-labelledby', 'dialog-title');
   dialog.innerHTML = content;
   dialog.addEventListener('click', (event) => {
-    if (event.target.closest('[data-close]') && !dialog.hasAttribute('aria-busy')) dialog.close();
+    if (event.target.closest('[data-close]')) requestDialogClose(dialog);
   });
   dialog.addEventListener('cancel', (event) => {
     if (dialog.hasAttribute('aria-busy')) event.preventDefault();

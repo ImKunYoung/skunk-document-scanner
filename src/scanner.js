@@ -23,8 +23,6 @@ export function openScanner({ importOnly, append, onFinish }) {
   let lastFrame;
   let lastCapture;
   let stableFrames = 0;
-  let missingFrames = 0;
-  let movedAway = false;
 
   const dialog = openDialog('scanner-dialog', `
     ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 기기에만 저장됩니다.')}
@@ -103,8 +101,7 @@ export function openScanner({ importOnly, append, onFinish }) {
       const blob = await canvasBlob(pixels);
       noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
       lastCapture = observation;
-      movedAway = false;
-      stableFrames = missingFrames = 0;
+      stableFrames = 0;
       say('저장했어요. 다음 장을 촬영하거나 완료를 누르세요.');
     } catch (error) {
       auto.checked = false;
@@ -123,16 +120,14 @@ export function openScanner({ importOnly, append, onFinish }) {
         polygon.setAttribute('points', frame.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
         const motion = lastFrame && sceneDifference(lastFrame, frame);
         stableFrames = motion && motion.drift < 0.022 && motion.light < 5 ? stableFrames + 1 : 0;
-        missingFrames = 0;
         if (auto.checked) {
           const change = lastCapture && sceneDifference(lastCapture, frame);
-          if (!change || change.drift > 0.052 || change.light > 5) movedAway = true;
-          if (movedAway && stableFrames >= 4) void shoot(frame);
-          else say(movedAway ? '움직이지 않으면 자동으로 촬영합니다.' : '페이지를 넘기면 다음 장을 촬영합니다.');
+          const changed = !change || change.drift > 0.052 || change.light > 5;
+          if (changed && stableFrames >= 4) void shoot(frame);
+          else say(changed ? '움직이지 않으면 자동으로 촬영합니다.' : '페이지를 넘기면 다음 장을 촬영합니다.');
         }
       } else {
         stableFrames = 0;
-        if (++missingFrames >= 3) movedAway = true;
         if (auto.checked) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
       }
       lastFrame = frame;
@@ -205,8 +200,7 @@ export function openScanner({ importOnly, append, onFinish }) {
     if (event.target.name === 'mode') {
       mode = event.target.value;
       lastFrame = lastCapture = null;
-      stableFrames = missingFrames = 0;
-      movedAway = false;
+      stableFrames = 0;
       const center = dialog.querySelector('.camera-guides b');
       if (center) center.hidden = mode !== 'book';
       if (!stream) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');

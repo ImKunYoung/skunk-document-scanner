@@ -90,10 +90,10 @@ export function libraryResults(docs, query, imageURL) {
     <button type="button" class="text-button" data-action="${query ? 'clear-search' : 'scan'}">${query ? '검색 지우기' : '첫 스캔 시작'} ${icon('chevron')}</button>
   </div>`;
   return `<div class="document-grid">${docs.map((doc) => `<button type="button" class="document-card" data-action="open" data-id="${doc.id}">
-    <span class="card-cover">${doc.pages.length ? `<img src="${imageURL(doc.pages[0].image)}" alt="" loading="lazy" decoding="async">` : icon('file')}
-      <span class="page-chip">${doc.pages.length}장</span></span>
+    <span class="card-cover">${doc.cover ? `<img src="${imageURL(doc.cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
+      <span class="page-chip">${doc.pageCount}장</span></span>
     <span class="card-name">${escape(doc.title)}</span>
-    <span class="card-date">${date(doc.updatedAt)} ${doc.pages.some((p) => p.ocr?.text) ? '<span class="ocr-chip">OCR</span>' : ''}</span>
+    <span class="card-date">${date(doc.updatedAt)} ${doc.ocrTexts.length ? '<span class="ocr-chip">OCR</span>' : ''}</span>
   </button>`).join('')}</div>`;
 }
 

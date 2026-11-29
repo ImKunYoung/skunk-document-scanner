@@ -3,7 +3,7 @@ import { openConfirm, openExport, openRecognition, openRename } from './actions.
 import { openEditor } from './editor.js';
 import { openScanner } from './scanner.js';
 import { openLibrary } from './store.js';
-import { dialogHeader, icon, message, openDialog } from './ui.js';
+import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { documentView, frame, libraryResults, libraryView } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
 
@@ -15,8 +15,9 @@ const normalize = (value) => value.normalize('NFKC').toLowerCase();
 const routeId = () => new URLSearchParams(location.hash.slice(1)).get('doc');
 const id = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (number) => number.toString(16).padStart(8, '0')).join('');
 let library;
-let docs = new Map();
-let docId = routeId();
+let summaries;
+let activeDoc = null;
+let navigation = 0;
 let pageId;
 let urls = new Map();
 let query = '';
@@ -44,8 +45,8 @@ function media(render) {
 
 function refreshResults() {
   const needle = normalize(query.trim());
-  const visible = [...docs.values()].filter((doc) => !needle || normalize(doc.title).includes(needle) ||
-    doc.pages.some((page) => page.ocr?.text && normalize(page.ocr.text).includes(needle)));
+  const visible = [...summaries.values()].filter((doc) => !needle || normalize(doc.title).includes(needle) ||
+    doc.ocrTexts.some((text) => normalize(text).includes(needle)));
   visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
     sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
   app.querySelector('#doc-count').textContent = `${visible.length}개`;
@@ -53,7 +54,7 @@ function refreshResults() {
 }
 
 function current() {
-  const doc = docs.get(docId);
+  const doc = activeDoc;
   const page = doc?.pages.find((item) => item.id === pageId) ?? doc?.pages[0];
   return { doc, page };
 }
@@ -74,20 +75,32 @@ function render() {
   showLocal();
 }
 
-function go(next, selected, replace = false) {
-  const moved = docId !== next;
-  docId = next;
-  pageId = selected;
+function setRoute(next, replace = false) {
   const hash = next ? `#doc=${next}` : '';
   if (hash !== location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash || `${location.pathname}${location.search}`);
+}
+
+function go(doc, selected, replace = false) {
+  ++navigation;
+  const moved = activeDoc?.id !== doc?.id;
+  activeDoc = doc;
+  pageId = selected;
+  setRoute(doc?.id, replace);
   render();
   if (moved) window.scrollTo(0, 0);
 }
 
+async function openDocument(id, replace = false) {
+  const request = ++navigation;
+  const doc = !summaries.has(id) ? null : activeDoc?.id === id ? activeDoc : await library.get(id);
+  if (request === navigation) go(doc ?? null, undefined, replace);
+}
+
 async function saveDoc(doc, options) {
   const next = { ...doc, updatedAt: Date.now() };
-  await library.save(next, options);
-  docs.set(next.id, next);
+  const summary = await library.save(next, options);
+  summaries.set(next.id, summary);
+  if (activeDoc?.id === next.id) activeDoc = next;
   return next;
 }
 
@@ -118,7 +131,7 @@ function scan(doc, importOnly) {
       if (!pixels) raw.close?.();
     }
   }, onFinish(count) {
-    if (count) { go(target.id, newest); toast(`${count}장을 보관함에 저장했어요.`); }
+    if (count) { go(target, newest); toast(`${count}장을 보관함에 저장했어요.`); }
   } });
 }
 
@@ -156,13 +169,13 @@ function help() {
 
 app.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-action]');
-  if (!library || !button || editing) return;
+  if (!summaries || !button || editing) return;
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
   try {
     switch (action) {
       case 'home': go(null); break;
-      case 'open': go(selected); break;
+      case 'open': await openDocument(selected); break;
       case 'page': {
         pageId = selected;
         const oldTop = app.querySelector('.page-list').scrollTop;
@@ -188,14 +201,17 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'export': openExport(doc); break;
-      case 'ocr': openRecognition({ doc, page, async save(updates) {
-        const live = docs.get(doc.id);
-        await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? { ...item, ocr: updates.get(item.id) } : item) });
-      }, onSaved: render }); break;
+      case 'ocr': {
+        let live = doc;
+        openRecognition({ doc, page, async save(updates) {
+          live = await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? { ...item, ocr: updates.get(item.id) } : item) });
+        }, onSaved: render });
+        break;
+      }
       case 'rename': openRename(doc, (title) => saveDoc({ ...doc, title }), () => saved('문서 이름을 바꿨어요.')); break;
       case 'delete-doc': openConfirm({
         title: '문서를 삭제할까요?', description: `‘${doc.title}’과 원본 사진이 이 기기에서 삭제됩니다.`,
-        async confirm() { await library.remove(doc); docs.delete(doc.id); },
+        async confirm() { await library.remove(doc); summaries.delete(doc.id); },
         onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
       }); break;
       case 'delete-page': openConfirm({
@@ -237,20 +253,21 @@ app.addEventListener('change', (event) => {
     refreshResults();
   }
 });
-window.addEventListener('popstate', () => {
-  if (!library) return;
-  const dialog = document.querySelector('dialog[open]:not([aria-busy])');
-  dialog?.close();
-  docId = routeId();
-  pageId = undefined;
-  render();
+window.addEventListener('popstate', async () => {
+  if (!summaries) return;
+  const dialog = document.querySelector('dialog[open]');
+  if (dialog && !requestDialogClose(dialog)) {
+    setRoute(activeDoc?.id);
+    return;
+  }
+  try { await openDocument(routeId(), true); }
+  catch (error) { toast(message(error, '문서를 열 수 없어요. 다시 시도해 주세요.')); }
 });
 
 try {
   library = await openLibrary();
-  docs = new Map((await library.list()).map((doc) => [doc.id, doc]));
-  if (!docs.has(docId)) go(null, undefined, true);
-  else render();
+  summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+  await openDocument(routeId(), true);
 } catch {
   app.innerHTML = '<main class="startup"><h1>보관함을 열 수 없어요</h1><p>브라우저의 사이트 데이터 저장을 허용하고 이 페이지를 다시 열어 주세요.</p></main>';
 }

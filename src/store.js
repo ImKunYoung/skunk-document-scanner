@@ -5,19 +5,37 @@ function result(request) {
   });
 }
 
+function summarize({ id, title, updatedAt, pages }) {
+  const ocrTexts = [];
+  for (const page of pages) if (page.ocr?.text) ocrTexts.push(page.ocr.text);
+  return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts };
+}
+
 export async function openLibrary() {
-  const request = indexedDB.open('skunk-scan', 1);
-  request.onupgradeneeded = () => {
+  const request = indexedDB.open('skunk-scan', 2);
+  request.onupgradeneeded = ({ oldVersion }) => {
     const db = request.result;
-    db.createObjectStore('documents', { keyPath: 'id' });
-    db.createObjectStore('sources', { keyPath: 'id' });
+    const summaries = db.createObjectStore('summaries', { keyPath: 'id' });
+    if (oldVersion === 0) {
+      db.createObjectStore('documents', { keyPath: 'id' });
+      db.createObjectStore('sources', { keyPath: 'id' });
+    } else {
+      // Backfill one document at a time in the schema upgrade transaction.
+      const migration = request.transaction.objectStore('documents').openCursor();
+      migration.onsuccess = () => {
+        const cursor = migration.result;
+        if (!cursor) return;
+        summaries.put(summarize(cursor.value));
+        cursor.continue();
+      };
+    }
   };
   const db = await result(request);
   db.onversionchange = () => db.close();
 
   function read(store, key) {
     const data = db.transaction(store).objectStore(store);
-    return result(key === undefined ? data.getAll() : data.get(key));
+    return result(data.get(key));
   }
 
   function write(stores, enqueue) {
@@ -35,22 +53,28 @@ export async function openLibrary() {
   }
 
   return {
-    list: () => read('documents'),
+    list: () => result(db.transaction('summaries').objectStore('summaries').getAll()),
+    get: (id) => read('documents', id),
     source: (id) => read('sources', id),
-    save(doc, { source, removedSources = [] } = {}) {
-      const hasSources = source || removedSources.length > 0;
-      return write(hasSources ? ['documents', 'sources'] : ['documents'], (tx) => {
+    async save(doc, { source, removedSources = [] } = {}) {
+      const summary = summarize(doc);
+      const stores = ['documents', 'summaries'];
+      if (source || removedSources.length) stores.push('sources');
+      await write(stores, (tx) => {
         tx.objectStore('documents').put(doc);
-        if (hasSources) {
+        tx.objectStore('summaries').put(summary);
+        if (stores.length === 3) {
           const originals = tx.objectStore('sources');
           if (source) originals.put(source);
           for (const id of removedSources) originals.delete(id);
         }
       });
+      return summary;
     },
     remove(doc) {
-      return write(['documents', 'sources'], (tx) => {
+      return write(['documents', 'summaries', 'sources'], (tx) => {
         tx.objectStore('documents').delete(doc.id);
+        tx.objectStore('summaries').delete(doc.id);
         const originals = tx.objectStore('sources');
         for (const id of new Set(doc.pages.map((page) => page.sourceId))) originals.delete(id);
       });

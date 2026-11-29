@@ -17,8 +17,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   let frame;
   let changed = false;
   let working = false;
-  let split = settings.split ?? 0.5;
-  if (book && settings.split == null) split = detectGutter(pixels, settings.corners);
+  let autoSplit;
 
   const dialog = openDialog('editor-dialog', `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -45,7 +44,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         </div>
         ${book ? `<div class="book-controls">
           ${sides.length > 1 ? `<label class="field">미리 볼 페이지<select data-side><option value="0"${side === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${side === 1 ? ' selected' : ''}>오른쪽</option></select></label>` : ''}
-          <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" value="${split * 100}"></label>
+          <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" step="any" value="${(settings.split ?? 0.5) * 100}"></label>
           <button type="button" class="button quiet" data-auto-split>자동으로 나누기</button>
           <label class="switch"><input type="checkbox" data-straighten ${settings.straighten ? 'checked' : ''}>책 곡면 펴기</label>
         </div>` : ''}
@@ -78,6 +77,10 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
 
+  const automaticSplit = () => autoSplit ??= detectGutter(pixels, settings.corners);
+  const renderEditedPages = (maxSide) => renderPages(pixels,
+    book && settings.split == null ? { ...settings, split: automaticSplit() } : settings, maxSide);
+
   function drawOutline() {
     polygon.setAttribute('points', settings.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
     settings.corners.forEach(({ x, y }, index) => {
@@ -93,8 +96,9 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     frame = requestAnimationFrame(() => {
       if (working) return;
       try {
+        if (splitInput) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
-          const previews = renderPages(pixels, settings, 650);
+          const previews = renderEditedPages(650);
           result.replaceChildren(previews[activeSide]);
         }
         warning.textContent = '';
@@ -120,6 +124,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   function setPoint(event, index) {
     const bounds = sourceSheet.getBoundingClientRect();
     settings.corners[index] = { x: fraction((event.clientX - bounds.left) / bounds.width), y: fraction((event.clientY - bounds.top) / bounds.height) };
+    autoSplit = undefined;
     refresh();
   }
 
@@ -138,6 +143,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
       const { x, y } = settings.corners[index];
       const step = event.shiftKey ? 0.04 : 0.01;
       settings.corners[index] = { x: fraction(x + direction[0] * step), y: fraction(y + direction[1] * step) };
+      autoSplit = undefined;
       refresh();
     });
   });
@@ -161,16 +167,17 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
       const outline = detectDocument(pixels, settings.mode);
       if (outline) {
         settings.corners = outline.corners;
+        autoSplit = undefined;
         showTab('crop');
       } else warning.textContent = '테두리를 찾지 못했어요. 모서리를 직접 맞춰 주세요.';
     } else if (button.hasAttribute('data-full')) {
       settings.corners = fullCorners();
+      autoSplit = undefined;
       showTab('crop');
     } else if (button.hasAttribute('data-auto-split')) {
       try {
-        split = detectGutter(pixels, settings.corners);
+        automaticSplit();
         settings.split = null;
-        splitInput.value = split * 100;
         showTab('result');
       } catch (error) {
         warning.textContent = message(error, '먼저 테두리 네 점을 맞춰 주세요.');
@@ -208,7 +215,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     saveButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
-      const renders = renderPages(pixels, settings);
+      const renders = renderEditedPages();
       await save(settings, renders);
       changed = true;
       dialog.close();

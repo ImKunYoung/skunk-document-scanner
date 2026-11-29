@@ -1,7 +1,6 @@
 import { dialogHeader, escape, icon, message, openDialog, setBusy } from './ui.js';
 
 export function openRecognition({ doc, page, save, onSaved }) {
-  let text = page.ocr?.text ?? '';
   let updated = false;
   const dialog = openDialog('action-dialog ocr-dialog', `
     ${dialogHeader('문자 인식', '사진의 글자를 기기에서 읽어 텍스트로 변환합니다.')}
@@ -15,7 +14,8 @@ export function openRecognition({ doc, page, save, onSaved }) {
       <p class="inline-message" role="status"></p>
       <label class="field">현재 페이지 텍스트<textarea rows="6" placeholder="문자 인식 결과가 여기에 표시됩니다."></textarea></label>
       <div class="actions-row"><button type="button" class="button secondary" data-copy>${icon('copy')}복사</button>
-        <button type="button" class="button secondary" data-text-save>텍스트 저장</button></div>
+        <button type="button" class="button secondary" data-text-save>텍스트 저장</button>
+        <button type="button" class="button quiet" data-text-discard hidden>수정 취소</button></div>
     </form>`, () => { if (updated) onSaved(); });
 
   const form = dialog.querySelector('form');
@@ -23,20 +23,25 @@ export function openRecognition({ doc, page, save, onSaved }) {
   const status = dialog.querySelector('.inline-message');
   const textarea = dialog.querySelector('textarea');
   const saveButton = dialog.querySelector('[data-text-save]');
+  const discard = dialog.querySelector('[data-text-discard]');
   const copy = dialog.querySelector('[data-copy]');
-  textarea.value = text;
+  textarea.value = page.ocr?.text ?? '';
+  let text = textarea.value.trim();
+  const hasDraft = () => textarea.value.trim() !== text;
 
   function sync(busy = false) {
     setBusy(dialog, busy);
     for (const control of form.elements) control.disabled = busy;
-    saveButton.disabled = busy || textarea.value.trim() === text;
+    const dirty = hasDraft();
+    saveButton.disabled = busy || !dirty;
+    discard.hidden = !dirty;
     copy.disabled = busy || !textarea.value.trim();
   }
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (dialog.hasAttribute('aria-busy')) return;
-    if (textarea.value.trim() !== text) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; return; }
+    if (hasDraft()) { status.textContent = '수정한 텍스트를 먼저 저장해 주세요.'; return; }
     const language = form.elements.language.value;
     const pages = form.elements.scope.value === 'all' ? doc.pages : [page];
     sync(true);
@@ -52,8 +57,8 @@ export function openRecognition({ doc, page, save, onSaved }) {
       const byId = new Map(pages.map((item, index) => [item.id, results[index]]));
       await save(byId);
       updated = true;
-      text = byId.get(page.id).text;
-      textarea.value = text;
+      textarea.value = byId.get(page.id).text;
+      text = textarea.value.trim();
       status.textContent = results.some((item) => item.text) ? '문자 인식을 완료했어요.' : '읽을 수 있는 글자가 없어요. 더 선명한 사진으로 다시 스캔해 주세요.';
     } catch (error) {
       status.textContent = message(error, '문자 인식을 완료하지 못했어요. 잠시 후 다시 시도해 주세요.');
@@ -64,6 +69,17 @@ export function openRecognition({ doc, page, save, onSaved }) {
   });
 
   textarea.addEventListener('input', () => sync());
+  dialog.addEventListener('cancel', (event) => {
+    if (event.defaultPrevented || !hasDraft()) return;
+    event.preventDefault();
+    status.textContent = '닫으려면 수정한 텍스트를 저장하거나 수정을 취소해 주세요.';
+    textarea.focus();
+  });
+  discard.addEventListener('click', () => {
+    textarea.value = text;
+    status.textContent = '저장된 텍스트로 되돌렸어요.';
+    sync();
+  });
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(textarea.value);
