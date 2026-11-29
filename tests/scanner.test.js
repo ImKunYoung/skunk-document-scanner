@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
 import { chromium } from 'playwright-core';
@@ -12,17 +11,23 @@ import { build, preview } from 'vite';
 async function videoFixture(path) {
   const width = 320;
   const height = 240;
-  const pixels = Buffer.alloc(width * height * 1.5, 128);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const paper = y >= 24 && y < 214 && x > 55 - y * 0.08 && x < 267 + y * 0.05;
-      const line = x > 74 && x < 238 - (y % 7) * 7 && y > 57 && y < 185 && y % 20 < 4;
-      pixels[y * width + x] = paper ? (line ? 36 : 231) : 42;
+  function frame(kind) {
+    const pixels = Buffer.alloc(width * height * 1.5, 128);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const paper = kind !== 'blank' && y >= 24 && y < 214 && x > 55 - y * 0.08 && x < 267 + y * 0.05;
+        const line = kind === 'next' ? x > 76 && x < 243 && y > 52 && y < 189 && y % 17 < 7 :
+          x > 74 && x < 238 - (y % 7) * 7 && y > 57 && y < 185 && y % 20 < 4;
+        pixels[y * width + x] = paper ? (line ? 36 : 231) : 42;
+      }
     }
+    return Buffer.concat([Buffer.from('FRAME\n'), pixels]);
   }
   const header = Buffer.from(`YUV4MPEG2 W${width} H${height} F10:1 Ip A1:1 C420jpeg\n`);
-  const frame = Buffer.concat([Buffer.from('FRAME\n'), pixels]);
-  await writeFile(path, Buffer.concat([header, ...Array(20).fill(frame)]));
+  const first = frame('first');
+  const frames = [...Array(30).fill(first), ...Array(12).fill(frame('blank')),
+    ...Array(20).fill(first), ...Array(20).fill(frame('next'))];
+  await writeFile(path, Buffer.concat([header, ...frames]));
 }
 
 async function photoFixtures(browser) {
@@ -80,6 +85,27 @@ async function photoFixtures(browser) {
     }, font);
     return images.map((buffer, i) => ({ buffer: Buffer.from(buffer, 'base64'), mimeType: 'image/png', name: i ? 'book.png' : 'archive.png' }));
   } finally { await page.close(); }
+}
+
+async function seedLegacyLibrary(page, photo) {
+  await page.evaluate(async (bytes) => {
+    const image = await (await fetch(`data:image/png;base64,${bytes}`)).blob();
+    const request = indexedDB.open('skunk-scan', 1);
+    await new Promise((resolve, reject) => {
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        const documents = db.createObjectStore('documents', { keyPath: 'id' });
+        db.createObjectStore('sources', { keyPath: 'id' });
+        const page = { sourceId: 'original', side: 0, width: 1280, height: 960, image };
+        documents.put({ id: 'legacy', title: '이전 스캔', createdAt: 1, updatedAt: 1, pages: [
+          { ...page, id: 'first', ocr: null },
+          { ...page, id: 'second', ocr: { text: '두 번째 페이지에서만 검색', lines: [] } },
+        ] });
+      };
+      request.onsuccess = () => { request.result.close(); resolve(); };
+      request.onerror = () => reject(request.error);
+    });
+  }, photo.buffer.toString('base64'));
 }
 
 async function download(page, dialog, format) {
@@ -151,7 +177,7 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await dialog.getByLabel('색상').selectOption('gray');
   await dialog.locator('.result-stage canvas').waitFor();
   await dialog.getByRole('button', { name: '보정 저장' }).click();
-  await dialog.waitFor({ state: 'hidden' });
+  await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
   const colorDelta = await previewImage.evaluate(async (img) => {
     await img.decode();
     const canvas = document.createElement('canvas');
@@ -171,7 +197,17 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   const recognized = await dialog.getByLabel('현재 페이지 텍스트').inputValue();
   assert.match(recognized, /ARCHIVE COPY/i);
   assert.match(recognized.replace(/\s/g, ''), /서울도서관/);
+  const ocrText = dialog.getByLabel('현재 페이지 텍스트');
+  const draft = `${recognized}\n교정 중인 문장`;
+  await ocrText.fill(draft);
   await dialog.getByRole('button', { name: '닫기' }).click();
+  assert.equal(await ocrText.inputValue(), draft);
+  await page.keyboard.press('Escape');
+  assert.equal(await ocrText.inputValue(), draft);
+  await dialog.getByRole('button', { name: '수정 취소' }).click();
+  assert.equal(await ocrText.inputValue(), recognized);
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
 
   await page.getByRole('button', { name: '사진 추가' }).click();
   await dialog.getByText('책 · 두 장', { exact: true }).click();
@@ -181,6 +217,30 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   const bookWidth = Number(await previewImage.getAttribute('width'));
   assert.ok(bookWidth > 365 && bookWidth < 520, `book crop width: ${bookWidth}`);
   await screenshot(page, 'scanner-book');
+
+  await page.getByRole('button', { name: /^3페이지/ }).click();
+  const rightBookWidth = Number(await previewImage.getAttribute('width'));
+  await page.getByRole('button', { name: /^2페이지/ }).click();
+  await page.setViewportSize({ width: 375, height: 600 });
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  await page.waitForFunction((fraction) => {
+    const split = document.querySelector('[aria-label="책등 위치"]');
+    return split && Math.abs(split.valueAsNumber / 100 - fraction) < 0.002;
+  }, bookWidth / (bookWidth + rightBookWidth));
+  await dialog.getByRole('button', { name: '가림 지우기' }).click();
+  const editorSave = dialog.getByRole('button', { name: '보정 저장' });
+  const beforeScroll = await editorSave.boundingBox();
+  assert.ok(beforeScroll && beforeScroll.y + beforeScroll.height <= 600, 'save is visible before scrolling');
+  const eraser = dialog.getByRole('slider', { name: '지우개 크기' });
+  await eraser.scrollIntoViewIfNeeded();
+  const afterScroll = await editorSave.boundingBox();
+  const eraserBounds = await eraser.boundingBox();
+  assert.ok(eraserBounds && afterScroll && eraserBounds.y + eraserBounds.height <= afterScroll.y, 'eraser is reachable above save');
+  assert.equal(afterScroll.y, beforeScroll.y, 'save stays in place while the editor scrolls');
+  await screenshot(page, 'scanner-book-editor');
+  await editorSave.click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.getByRole('button', { name: '내보내기' }).click();
   const pdf = await download(page, dialog, /PDF 문서/);
@@ -206,8 +266,22 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await mobile.grantPermissions(['camera'], { origin });
   const phone = await mobile.newPage();
   phone.setDefaultTimeout(7000);
-  await phone.goto(origin);
+  await phone.goto(`${origin}/scan.svg`);
+  await seedLegacyLibrary(phone, documentPhoto);
+  await phone.goto(`${origin}/#doc=legacy`);
+  await phone.getByRole('heading', { name: '이전 스캔' }).waitFor();
+  await phone.getByRole('button', { name: /^2페이지/ }).tap();
+  await phone.getByRole('img', { name: '스캔 문서 2페이지' }).evaluate((image) => image.decode());
+  await phone.locator('.back-link').tap();
   await phone.getByRole('heading', { name: '내 보관함' }).waitFor();
+  await phone.getByRole('searchbox').fill('페이지에서만 검색');
+  const legacyCard = phone.getByRole('button', { name: /이전 스캔/ });
+  await legacyCard.locator('img').evaluate((image) => image.decode());
+  assert.match(await legacyCard.textContent(), /2장/);
+  await phone.goBack();
+  await phone.getByRole('heading', { name: '이전 스캔' }).waitFor();
+  await phone.goForward();
+  await legacyCard.waitFor();
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth === window.innerWidth));
   await screenshot(phone, 'scanner-mobile');
   await phone.getByRole('navigation', { name: '빠른 스캔' }).getByRole('button', { name: '카메라 스캔' }).tap();
@@ -217,9 +291,11 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await dialog.getByLabel('자동 촬영').check();
   await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
   await dialog.getByText('페이지를 넘기면 다음 장을 촬영합니다.').waitFor();
-  await delay(1000); // Hold the same feed past another full stable-frame window.
-  await dialog.getByRole('button', { name: '완료 · 1장' }).tap();
-  await phone.getByRole('img', { name: '스캔 문서 1페이지' }).waitFor();
-  assert.equal(await phone.locator('.page-row').count(), 1);
+  await dialog.getByText('종이 테두리가 보이도록 카메라를 움직여 주세요.').waitFor();
+  await dialog.getByText('페이지를 넘기면 다음 장을 촬영합니다.').waitFor();
+  assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
+  await dialog.getByRole('button', { name: '완료 · 2장' }).tap();
+  await phone.getByRole('img', { name: '스캔 문서 2페이지' }).waitFor();
+  assert.equal(await phone.locator('.page-row').count(), 2);
   await mobile.close();
 });

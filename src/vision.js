@@ -53,7 +53,11 @@ export async function decodeImage(blob) {
     return await new Promise((resolve, reject) => {
       const image = new Image();
       image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error('이미지를 열 수 없습니다. 지원하는 이미지 파일인지 확인해 주세요.'));
+      image.onerror = () => {
+        const heif = /^image\/hei[cf](?:-sequence)?$/i.test(blob.type) || /\.hei[cf]$/i.test(blob.name ?? '');
+        reject(new Error(heif ? '이 HEIC/HEIF 사진을 열 수 없어요. JPG나 PNG로 변환해 주세요.' :
+          '이미지를 열 수 없습니다. 지원하는 이미지 파일인지 확인해 주세요.'));
+      };
       image.src = url;
     });
   } finally {
@@ -522,11 +526,14 @@ function estimateGutter({ gray, width, height }) {
   return bestScore >= 4 ? best : 0.5;
 }
 
-export function detectGutter(source, corners) {
-  const geometry = cropGeometry(source, corners);
+function sourceGutter(source, geometry) {
   const input = readSource(source, geometry, GUTTER_SIDE * 2);
   const [width, height] = fit(geometry.width, geometry.height, GUTTER_SIDE);
   return estimateGutter(grayRegion(rectify(input, geometry.matrix, width, height), 0, width, GUTTER_SIDE));
+}
+
+export function detectGutter(source, corners) {
+  return sourceGutter(source, cropGeometry(source, corners));
 }
 
 function textProfiles({ gray, width, height }) {
@@ -867,7 +874,7 @@ export function renderPages(source, settings, maxSide = 2048) {
   const width = Math.max(2, Math.round(geometry.width * scale));
   const height = Math.max(1, Math.round(geometry.height * scale));
   const spread = rectify(input, geometry.matrix, width, height);
-  const split = settings.split ?? estimateGutter(grayRegion(spread, 0, width, GUTTER_SIDE));
+  const split = settings.split ?? sourceGutter(source, geometry);
   const seam = Math.round(split * width);
   if (!Number.isFinite(split) || split <= 0 || split >= 1 || seam < 1 || seam >= width ||
     Math.min(split, 1 - split) * geometry.width < 8) {

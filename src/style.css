@@ -154,9 +154,9 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .stack-buttons .button { min-height: 35px; font-size: 12px; }
 
 .toast { position: fixed; z-index: 3; bottom: calc(19px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); width: max-content; padding: 11px 16px; border-radius: 10px; background: #153c2e; color: #fff; box-shadow: 0 6px 22px #132d2536; font-size: 13px; line-height: 1.5; }
-dialog { margin: auto; padding: 0; max-width: calc(100% - 24px); max-height: calc(100dvh - 22px); border: 1px solid var(--line); border-radius: 19px; background: var(--white); color: var(--ink); box-shadow: 0 20px 74px #10251c45; }
+dialog { margin: auto; padding: 0; max-width: calc(100% - 24px); max-height: calc(100dvh - 22px); overflow: auto; border: 1px solid var(--line); border-radius: 19px; background: var(--white); color: var(--ink); box-shadow: 0 20px 74px #10251c45; }
 dialog::backdrop { background: #12251db0; }
-.dialog-header, .dialog-footer { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 16px 19px; }
+.dialog-header, .dialog-footer { display: flex; flex-shrink: 0; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 16px 19px; }
 .dialog-header { border-bottom: 1px solid var(--line); }
 .dialog-header h2 { font-size: 22px; letter-spacing: -.06em; }
 .dialog-header p { margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -209,7 +209,8 @@ dialog::backdrop { background: #12251db0; }
 .drop-icon .icon { width: 24px; height: 24px; }
 
 .editor-dialog { width: 870px; }
-.editor-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 237px); gap: 16px; padding: 13px 17px; }
+.editor-dialog[open] { display: flex; flex-direction: column; }
+.editor-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 237px); gap: 16px; min-height: 0; padding: 13px 17px; overflow: auto; }
 .editor-display { min-width: 0; }
 .edit-tabs { margin-bottom: 9px; }
 .crop-stage, .result-stage { display: grid; place-items: center; height: clamp(225px, 49dvh, 440px); padding: 13px; border-radius: 11px; background: #e7ede6; }
