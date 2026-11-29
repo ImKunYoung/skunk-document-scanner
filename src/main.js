@@ -1,0 +1,263 @@
+import './style.css';
+import { openConfirm, openExport, openRecognition, openRename } from './actions.js';
+import { openEditor } from './editor.js';
+import { openScanner } from './scanner.js';
+import { openLibrary } from './store.js';
+import { dialogHeader, icon, message, openDialog } from './ui.js';
+import { documentView, frame, libraryResults, libraryView } from './views.js';
+import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
+
+const app = document.querySelector('#app');
+const toastNode = document.querySelector('#toast');
+const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+const titles = new Intl.Collator('ko-KR', { numeric: true });
+const normalize = (value) => value.normalize('NFKC').toLowerCase();
+const routeId = () => new URLSearchParams(location.hash.slice(1)).get('doc');
+const id = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (number) => number.toString(16).padStart(8, '0')).join('');
+let library;
+let docs = new Map();
+let docId = routeId();
+let pageId;
+let urls = new Map();
+let query = '';
+let sort = 'newest';
+let editing = false;
+let privateLabel = '이 기기에 저장';
+let toastTimer;
+
+function toast(text) {
+  clearTimeout(toastTimer);
+  toastNode.textContent = text;
+  toastNode.hidden = false;
+  toastTimer = setTimeout(() => { toastNode.hidden = true; }, 3700);
+}
+
+function media(render) {
+  const next = new Map();
+  render((blob) => {
+    if (!next.has(blob)) next.set(blob, urls.get(blob) ?? URL.createObjectURL(blob));
+    return next.get(blob);
+  });
+  for (const [blob, url] of urls) if (!next.has(blob)) URL.revokeObjectURL(url);
+  urls = next;
+}
+
+function refreshResults() {
+  const needle = normalize(query.trim());
+  const visible = [...docs.values()].filter((doc) => !needle || normalize(doc.title).includes(needle) ||
+    doc.pages.some((page) => page.ocr?.text && normalize(page.ocr.text).includes(needle)));
+  visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
+    sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
+  app.querySelector('#doc-count').textContent = `${visible.length}개`;
+  media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL); });
+}
+
+function current() {
+  const doc = docs.get(docId);
+  const page = doc?.pages.find((item) => item.id === pageId) ?? doc?.pages[0];
+  return { doc, page };
+}
+
+function showLocal() {
+  for (const node of app.querySelectorAll('[data-local]')) node.textContent = privateLabel;
+}
+
+function render() {
+  const { doc, page } = current();
+  document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
+  if (doc) {
+    media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+  } else {
+    app.innerHTML = frame(libraryView(query, sort), true);
+    refreshResults();
+  }
+  showLocal();
+}
+
+function go(next, selected, replace = false) {
+  const moved = docId !== next;
+  docId = next;
+  pageId = selected;
+  const hash = next ? `#doc=${next}` : '';
+  if (hash !== location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash || `${location.pathname}${location.search}`);
+  render();
+  if (moved) window.scrollTo(0, 0);
+}
+
+async function saveDoc(doc, options) {
+  const next = { ...doc, updatedAt: Date.now() };
+  await library.save(next, options);
+  docs.set(next.id, next);
+  return next;
+}
+
+function newTitle(blob) {
+  const filename = blob.name?.replace(/\.[^.]+$/, '').trim().slice(0, 120);
+  return filename || `스캔 ${dateFormat.format(Date.now())}`;
+}
+
+function scan(doc, importOnly) {
+  let target = doc;
+  let newest;
+  openScanner({ importOnly, async append(blob, { mode, pixels, corners }) {
+    const raw = pixels ?? await decodeImage(blob);
+    try {
+      const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
+      const source = {
+        id: id(), blob,
+        settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
+      };
+      const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => ({
+        id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+      })));
+      const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
+      target = await saveDoc({ ...receiving, pages: [...receiving.pages, ...pages] }, { source });
+      newest = pages[0].id;
+      return pages.length;
+    } finally {
+      if (!pixels) raw.close?.();
+    }
+  }, onFinish(count) {
+    if (count) { go(target.id, newest); toast(`${count}장을 보관함에 저장했어요.`); }
+  } });
+}
+
+async function editPage(doc, page) {
+  const original = await library.source(page.sourceId);
+  if (!original) throw new Error('원본 사진을 찾지 못했어요.');
+  const siblings = doc.pages.filter((item) => item.sourceId === original.id);
+  await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side),
+    async save(settings, renders) {
+      const { erasures: oldSpots, ...oldGeometry } = original.settings;
+      const { erasures: newSpots, ...geometry } = settings;
+      const geometryChanged = JSON.stringify(oldGeometry) !== JSON.stringify(geometry);
+      const changed = await Promise.all(doc.pages.map(async (item) => {
+        if (item.sourceId !== original.id) return item;
+        const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
+        if (!geometryChanged && JSON.stringify(spots(oldSpots)) === JSON.stringify(spots(newSpots))) return item;
+        const image = renders[item.side];
+        return { ...item, image: await canvasBlob(image), width: image.width, height: image.height, ocr: null };
+      }));
+      await saveDoc({ ...doc, pages: changed }, { source: { ...original, settings } });
+    }, onSaved() { render(); toast('보정을 저장했어요.'); },
+  });
+}
+
+function saved(text) { render(); toast(text); }
+
+function help() {
+  openDialog('action-dialog', `${dialogHeader('설치 및 사용 방법')}
+    <div class="action-body usage">
+      <p>${icon('camera')}<span><strong>1. 문서나 책을 스캔</strong>카메라를 켜거나 사진을 가져오세요. 펼친 책은 책 모드에서 왼쪽, 오른쪽 순으로 저장됩니다.</span></p>
+      <p>${icon('crop')}<span><strong>2. 확인하고 내보내기</strong>페이지를 보정하고 글자를 인식한 뒤 PDF, JPG, TXT로 저장하세요. 브라우저 데이터를 지우기 전 필요한 문서를 내보내세요.</span></p>
+      <p>${icon('shield')}<span><strong>3. 홈 화면에 추가</strong>iPhone은 Safari의 공유 메뉴에서 ‘홈 화면에 추가’를 선택하세요. Chrome과 Edge에서는 주소창이나 브라우저 메뉴에서 설치할 수 있습니다. 설치와 카메라에는 HTTPS 또는 localhost가 필요합니다.</span></p>
+    </div>`);
+}
+
+app.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-action]');
+  if (!library || !button || editing) return;
+  const { doc, page } = current();
+  const { action, id: selected } = button.dataset;
+  try {
+    switch (action) {
+      case 'home': go(null); break;
+      case 'open': go(selected); break;
+      case 'page': {
+        pageId = selected;
+        const oldTop = app.querySelector('.page-list').scrollTop;
+        render();
+        app.querySelector('.page-list').scrollTop = oldTop;
+        app.querySelector('[data-action="page"][aria-current="true"]').focus({ preventScroll: true });
+        break;
+      }
+      case 'scan': scan(doc, false); break;
+      case 'import': scan(doc, true); break;
+      case 'help': help(); break;
+      case 'clear-search': {
+        query = '';
+        const input = app.querySelector('#document-search');
+        input.value = '';
+        refreshResults();
+        input.focus();
+        break;
+      }
+      case 'edit': {
+        editing = true;
+        await editPage(doc, page);
+        break;
+      }
+      case 'export': openExport(doc); break;
+      case 'ocr': openRecognition({ doc, page, async save(updates) {
+        const live = docs.get(doc.id);
+        await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? { ...item, ocr: updates.get(item.id) } : item) });
+      }, onSaved: render }); break;
+      case 'rename': openRename(doc, (title) => saveDoc({ ...doc, title }), () => saved('문서 이름을 바꿨어요.')); break;
+      case 'delete-doc': openConfirm({
+        title: '문서를 삭제할까요?', description: `‘${doc.title}’과 원본 사진이 이 기기에서 삭제됩니다.`,
+        async confirm() { await library.remove(doc); docs.delete(doc.id); },
+        onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
+      }); break;
+      case 'delete-page': openConfirm({
+        title: '이 페이지를 삭제할까요?', description: '이 페이지와 인식한 텍스트가 삭제됩니다.',
+        async confirm() {
+          const pages = doc.pages.filter((item) => item.id !== page.id);
+          const removedSources = pages.some((item) => item.sourceId === page.sourceId) ? [] : [page.sourceId];
+          await saveDoc({ ...doc, pages }, { removedSources });
+          pageId = pages[Math.min(doc.pages.indexOf(page), pages.length - 1)]?.id;
+        }, onSaved() { saved('페이지를 삭제했어요.'); },
+      }); break;
+      case 'move-before':
+      case 'move-after': {
+        const index = doc.pages.indexOf(page);
+        const next = index + (action === 'move-before' ? -1 : 1);
+        if (next < 0 || next >= doc.pages.length) break;
+        editing = true;
+        const pages = doc.pages.slice();
+        [pages[index], pages[next]] = [pages[next], pages[index]];
+        await saveDoc({ ...doc, pages });
+        pageId = page.id;
+        saved('페이지 순서를 바꿨어요.');
+        break;
+      }
+    }
+  } catch (error) { toast(message(error, '작업을 완료하지 못했어요. 다시 시도해 주세요.')); }
+  finally { editing = false; }
+});
+
+app.addEventListener('input', (event) => {
+  if (event.target.id === 'document-search') {
+    query = event.target.value;
+    refreshResults();
+  }
+});
+app.addEventListener('change', (event) => {
+  if (event.target.id === 'document-sort') {
+    sort = event.target.value;
+    refreshResults();
+  }
+});
+window.addEventListener('popstate', () => {
+  if (!library) return;
+  const dialog = document.querySelector('dialog[open]:not([aria-busy])');
+  dialog?.close();
+  docId = routeId();
+  pageId = undefined;
+  render();
+});
+
+try {
+  library = await openLibrary();
+  docs = new Map((await library.list()).map((doc) => [doc.id, doc]));
+  if (!docs.has(docId)) go(null, undefined, true);
+  else render();
+} catch {
+  app.innerHTML = '<main class="startup"><h1>보관함을 열 수 없어요</h1><p>브라우저의 사이트 데이터 저장을 허용하고 이 페이지를 다시 열어 주세요.</p></main>';
+}
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).then(() => navigator.serviceWorker.ready).then(() => {
+    privateLabel = '오프라인 준비됨';
+    showLocal();
+  }).catch(() => { /* Document storage still works when app cache registration is unavailable. */ });
+}

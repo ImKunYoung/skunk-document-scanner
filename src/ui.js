@@ -1,0 +1,74 @@
+const icons = {
+  scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M3 12h18"/>',
+  library: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
+  upload: '<path d="M12 16V3m-5 5 5-5 5 5m5 8v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3"/>',
+  images: '<rect x="6" y="3" width="15" height="15" rx="2"/><path d="M3 7v12a2 2 0 0 0 2 2h12m-11-8 4-4 4 4 2-2 5 5"/><circle cx="16" cy="7" r=".9"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  shield: '<path d="M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
+  back: '<path d="m12 5-7 7 7 7M5 12h14"/>',
+  file: '<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 14h8m-8 3h6"/>',
+  up: '<path d="m6 11 6-6 6 6m-6-6v14"/>',
+  down: '<path d="m6 13 6 6 6-6m-6 6V5"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  more: '<circle cx="4" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="20" cy="12" r="1"/>',
+  crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/>',
+  rotate: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/>',
+  pencil: '<path d="m14 6 4 4M4 20l4.5-1L20 7.5 16.5 4 5 15.5z"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
+  text: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M7 16l4-8h2l4 8m-8.5-3h7"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5m4 6v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  book: '<path d="M12 6C9 3 5 3 3 4v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-2-1-6-1-9 2v14"/>',
+  camera: '<path d="M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  erase: '<path d="m4 13 9-9a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-9 9H8l-4-4a2 2 0 0 1 0-3Zm5-5 7 7m-5 5h10"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/>',
+  share: '<path d="M12 15V3m-4 4 4-4 4 4M8 10H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-3"/>',
+};
+
+export const icon = (name) => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+
+export function escape(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+}
+
+export function dialogHeader(title, subtitle = '') {
+  return `<header class="dialog-header"><div><h2 id="dialog-title">${escape(title)}</h2>${subtitle ? `<p>${escape(subtitle)}</p>` : ''}</div>
+    <button type="button" class="icon-button" data-close aria-label="닫기">${icon('x')}</button></header>`;
+}
+
+export function openDialog(className, content, onClose) {
+  const previous = document.activeElement;
+  const dialog = document.createElement('dialog');
+  dialog.className = className;
+  dialog.setAttribute('aria-labelledby', 'dialog-title');
+  dialog.innerHTML = content;
+  dialog.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close]') && !dialog.hasAttribute('aria-busy')) dialog.close();
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (dialog.hasAttribute('aria-busy')) event.preventDefault();
+  });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    onClose?.();
+    if (previous?.isConnected) previous.focus({ preventScroll: true });
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+export function setBusy(dialog, busy) {
+  if (busy) dialog.setAttribute('aria-busy', 'true');
+  else dialog.removeAttribute('aria-busy');
+  dialog.querySelector('[data-close]').disabled = busy;
+}
+
+export function message(error, fallback = '작업을 완료하지 못했어요.') {
+  if (error?.name === 'QuotaExceededError') return '저장 공간이 부족해요. 내보낸 후 필요 없는 스캔을 삭제해 주세요.';
+  return /[가-힣]/.test(error?.message ?? '') ? error.message : fallback;
+}

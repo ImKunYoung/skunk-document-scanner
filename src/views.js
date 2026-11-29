@@ -1,0 +1,132 @@
+import { escape, icon } from './ui.js';
+
+const day = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' });
+const date = (value) => day.format(new Date(value));
+const brand = `<button type="button" class="brand" data-action="home" aria-label="스컹크 스캔 보관함">
+  <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small>SKUNK SCAN</small></span></button>`;
+const local = `<span class="local-badge">${icon('lock')}<span data-local>이 기기에 저장</span></span>`;
+
+export function frame(content, atHome) {
+  return `<aside class="desktop-rail">
+    ${brand}
+    <div class="rail-section"><p>작업 공간</p>
+      <nav aria-label="작업 공간"><button type="button" data-action="home" class="rail-button${atHome ? ' active' : ''}"${atHome ? ' aria-current="page"' : ''}>${icon('library')}내 보관함</button>
+      <button type="button" data-action="scan" class="rail-button">${icon('scan')}카메라 스캔</button>
+      <button type="button" data-action="import" class="rail-button">${icon('images')}사진 가져오기</button></nav>
+    </div>
+    <div class="rail-bottom"><div class="rail-local">${icon('shield')}<div><strong>기기 내 처리</strong><p>스캔과 텍스트는 외부로 전송하지 않습니다.</p></div></div>
+      <button type="button" data-action="help" class="rail-button">${icon('info')}사용 방법</button></div>
+  </aside>
+  <header class="mobile-header">${brand}${local}</header>
+  <main class="workspace" id="workspace">${content}</main>
+  <nav class="mobile-nav" aria-label="빠른 스캔">
+    <button type="button" data-action="home"${atHome ? ' aria-current="page"' : ''}>${icon('library')}보관함</button>
+    <button type="button" data-action="scan" class="mobile-scan" aria-label="카메라 스캔">${icon('scan')}<span>스캔</span></button>
+    <button type="button" data-action="import" aria-label="사진 가져오기">${icon('images')}사진</button>
+  </nav>`;
+}
+
+const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
+  <defs>
+    <pattern id="hero-grid" width="23" height="23" patternUnits="userSpaceOnUse"><path d="M23 0H0v23" fill="none" stroke="#8db49e" stroke-opacity=".25"/></pattern>
+    <linearGradient id="hero-grid-fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".36" stop-color="white"/></linearGradient>
+    <mask id="hero-mask"><rect width="400" height="288" fill="url(#hero-grid-fade)"/></mask>
+    <linearGradient id="scan-line"><stop stop-color="#98e397" stop-opacity="0"/><stop offset=".25" stop-color="#79ba82"/><stop offset=".83" stop-color="#79ba82"/><stop offset="1" stop-color="#98e397" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="400" height="288" fill="url(#hero-grid)" mask="url(#hero-mask)"/>
+  <g transform="translate(146 50) rotate(-12 79 100)">
+    <rect x="2" y="6" width="138" height="185" rx="8" fill="#305747" opacity=".1"/>
+    <rect width="138" height="185" rx="8" fill="#c7e1ce" stroke="#a3c2aa"/>
+    <path d="M17 39h76M17 55h94M17 70h80M17 104h98M17 120h86M17 136h65" stroke="#84ac91" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(185 39) rotate(10 71 101)">
+    <rect x="4" y="8" width="140" height="200" rx="8" fill="#164533" opacity=".11"/>
+    <path d="M9 0h94l37 36v155a9 9 0 0 1-9 9H9a9 9 0 0 1-9-9V9a9 9 0 0 1 9-9Z" fill="#fbfdf9" stroke="#a3bba8"/>
+    <path d="M103 0v28a8 8 0 0 0 8 8h29" fill="#e2eee1" stroke="#a3bba8"/>
+    <rect x="17" y="21" width="24" height="23" rx="5" fill="#d3ebd3"/>
+    <path d="M24 32h10m-5-5v10" stroke="#447359" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M17 64h77" stroke="#315b48" stroke-width="4" stroke-linecap="round"/>
+    <path d="M17 77h104M17 88h92M17 99h104m-104 11h75m-75 68h65" stroke="#9db0a2" stroke-width="2.4" stroke-linecap="round"/>
+    <rect x="17" y="125" width="106" height="35" rx="3" fill="#edf3eb"/>
+    <path d="m29 151 13-11 13 5 11-8 15 7 22-10" fill="none" stroke="#80ab87" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path d="M144 37h-17a7 7 0 0 0-7 7v22m191-29h17a7 7 0 0 1 7 7v22M120 223v21a7 7 0 0 0 7 7h17m167 0h17a7 7 0 0 0 7-7v-21" fill="none" stroke="#427c5b" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M102 141h253" stroke="url(#scan-line)" stroke-width="2"/>
+  <circle cx="351" cy="141" r="3" fill="#4f8b64"/>
+  <text x="352" y="257" fill="#547762" font-size="9" font-family="monospace" letter-spacing="1.4">01</text>
+</svg>`;
+
+export function libraryView(query, sort) {
+  return `<header class="workspace-header">
+      <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
+      ${local}
+    </header>
+    <section class="hero" aria-label="스캔 시작">
+      ${heroArt}
+      <div class="hero-copy"><p class="hero-kicker"><span></span> 문서 · 책 스캐너</p>
+        <h2>종이 위의 기록,<br>한 장씩 선명하게.</h2>
+        <p class="hero-detail">촬영부터 곡면 보정, 문자 인식까지.</p>
+        <div class="hero-actions">
+          <button type="button" class="button primary" data-action="scan">${icon('camera')}새 스캔</button>
+          <button type="button" class="button secondary" data-action="import">${icon('upload')}사진 가져오기</button>
+        </div>
+      </div>
+    </section>
+    <section class="library-section" aria-labelledby="library-heading">
+      <div class="library-tools"><div class="section-title"><h2 id="library-heading">스캔 문서</h2><span id="doc-count" class="count" aria-live="polite"></span></div>
+        <div class="library-filters"><label class="search-field">${icon('search')}<input type="search" id="document-search" value="${escape(query)}" placeholder="제목 또는 텍스트 검색" aria-label="제목 또는 텍스트 검색"></label>
+          <select id="document-sort" aria-label="정렬 순서"><option value="newest"${sort === 'newest' ? ' selected' : ''}>최근 수정순</option><option value="oldest"${sort === 'oldest' ? ' selected' : ''}>오래된순</option><option value="title"${sort === 'title' ? ' selected' : ''}>이름순</option></select></div>
+      </div>
+      <div id="library-results"></div>
+    </section>
+    <footer class="workspace-footer"><span>${icon('shield')}스캔, 보정, OCR은 기기에서 처리됩니다.</span><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></footer>`;
+}
+
+export function libraryResults(docs, query, imageURL) {
+  if (!docs.length) return `<div class="empty-state">
+    <div class="empty-illustration">${icon(query ? 'search' : 'file')}</div>
+    <h3>${query ? '검색 결과가 없어요' : '아직 스캔한 문서가 없어요'}</h3>
+    <p>${query ? '제목이나 인식된 텍스트를 다른 검색어로 찾아 보세요.' : '카메라로 문서를 찍거나 사진을 가져와 시작하세요.'}</p>
+    <button type="button" class="text-button" data-action="${query ? 'clear-search' : 'scan'}">${query ? '검색 지우기' : '첫 스캔 시작'} ${icon('chevron')}</button>
+  </div>`;
+  return `<div class="document-grid">${docs.map((doc) => `<button type="button" class="document-card" data-action="open" data-id="${doc.id}">
+    <span class="card-cover">${doc.pages.length ? `<img src="${imageURL(doc.pages[0].image)}" alt="" loading="lazy" decoding="async">` : icon('file')}
+      <span class="page-chip">${doc.pages.length}장</span></span>
+    <span class="card-name">${escape(doc.title)}</span>
+    <span class="card-date">${date(doc.updatedAt)} ${doc.pages.some((p) => p.ocr?.text) ? '<span class="ocr-chip">OCR</span>' : ''}</span>
+  </button>`).join('')}</div>`;
+}
+
+const pageTool = (name, label, action, disabled = false) => `<button type="button" class="button secondary" data-action="${action}"${disabled ? ' disabled' : ''}>${icon(name)}${label}</button>`;
+
+export function documentView(doc, selected, imageURL) {
+  const index = doc.pages.indexOf(selected);
+  const count = doc.pages.length;
+  return `<button type="button" class="text-button back-link" data-action="home">${icon('back')}내 보관함</button>
+    <header class="document-header">
+      <div><div class="title-row"><h1>${escape(doc.title)}</h1><button type="button" class="icon-button" aria-label="문서 이름 변경" data-action="rename">${icon('pencil')}</button></div>
+        <p>${count}장 · ${date(doc.updatedAt)}</p></div>
+      <div class="document-actions"><button type="button" class="icon-button soft-danger" aria-label="문서 삭제" data-action="delete-doc">${icon('trash')}</button>
+        <button type="button" class="button primary" data-action="export"${!count ? ' disabled' : ''}>${icon('download')}내보내기</button></div>
+    </header>
+    <div class="document-layout">
+      <section class="page-view" aria-label="선택한 페이지">
+        ${selected ? `<div class="page-preview"><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지"><span class="page-counter">${index + 1} / ${count}</span></div>
+          <div class="page-toolbar">
+            <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${selected.ocr?.text ? '<span class="ocr-chip">텍스트 있음</span>' : ''}</div>
+            <div><button type="button" class="icon-button" aria-label="페이지를 앞으로 이동" data-action="move-before"${index === 0 ? ' disabled' : ''}>${icon('up')}</button>
+              <button type="button" class="icon-button" aria-label="페이지를 뒤로 이동" data-action="move-after"${index === count - 1 ? ' disabled' : ''}>${icon('down')}</button>
+              <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
+          </div>` : `<div class="empty-state"><div class="empty-illustration">${icon('file')}</div><h2>페이지가 없어요</h2><p>새로 촬영하거나 사진을 추가할 수 있어요.</p></div>`}
+      </section>
+      <aside class="page-stack" aria-label="페이지 목록">
+        <header class="stack-title"><h2>페이지</h2><span class="count">${count}</span></header>
+        <div class="page-list">${doc.pages.map((page, i) => `<button type="button" class="page-row" data-action="page" data-id="${page.id}"${selected === page ? ' aria-current="true"' : ''}>
+          <span class="page-thumb"><img src="${imageURL(page.image)}" alt="" loading="lazy" decoding="async"></span>
+          <span class="page-name"><strong>${i + 1}페이지</strong><small>${page.ocr?.text ? '문자 인식됨' : '스캔 이미지'}</small></span>${icon('chevron')}
+        </button>`).join('')}</div>
+        <div class="stack-buttons"><button type="button" class="button secondary" data-action="scan">${icon('plus')}페이지 촬영</button>
+          <button type="button" class="button quiet" data-action="import">${icon('images')}사진 추가</button></div>
+      </aside>
+    </div>`;
+}

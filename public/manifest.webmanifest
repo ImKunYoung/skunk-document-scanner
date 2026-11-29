@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "스컹크 스캔",
+  "short_name": "스컹크 스캔",
+  "description": "기기에서 처리하는 문서 · 책 스캐너",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f2",
+  "theme_color": "#f4f6f2",
+  "icons": [
+    { "src": "scan-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "scan-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

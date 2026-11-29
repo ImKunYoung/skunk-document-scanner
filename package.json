@@ -1,0 +1,28 @@
+{
+  "name": "skunk-document-scanner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^20.19.0 || >=22.12.0" },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/scanner.test.js"
+  },
+  "dependencies": {
+    "@expo-google-fonts/gowun-dodum": "0.4.1",
+    "@pdf-lib/fontkit": "1.1.1",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/kor": "1.0.0",
+    "fflate": "0.8.3",
+    "pdf-lib": "1.17.1",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1",
+    "unpdf": "2.2.3",
+    "vite": "8.4.0"
+  }
+}
