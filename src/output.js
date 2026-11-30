@@ -149,9 +149,9 @@ function searchLines(page) {
   return text.split(/\r\n?|\n/).map((line) => ({ text: line }));
 }
 
-async function makePdf(doc) {
+async function makePdf(doc, fitA4) {
   const {
-    PDFDocument, TextRenderingMode, beginText, endText, popGraphicsState,
+    PDFDocument, PageSizes, TextRenderingMode, beginText, endText, popGraphicsState,
     pushGraphicsState, setTextRenderingMode,
   } = await import('pdf-lib');
   const pdf = await PDFDocument.create();
@@ -159,9 +159,13 @@ async function makePdf(doc) {
   let font;
   for (const source of doc.pages) {
     const image = await pdf.embedJpg(await source.image.arrayBuffer());
-    const { width, height } = image.scale(Math.min(1, 14400 / Math.max(image.width, image.height)));
-    const page = pdf.addPage([width, height]);
-    page.drawImage(image, { x: 0, y: 0, width, height });
+    const { width, height } = fitA4
+      ? image.scaleToFit(...PageSizes.A4)
+      : image.scale(Math.min(1, 14400 / Math.max(image.width, image.height)));
+    const page = pdf.addPage(fitA4 ? PageSizes.A4 : [width, height]);
+    const imageX = (page.getWidth() - width) / 2;
+    const imageY = (page.getHeight() - height) / 2;
+    page.drawImage(image, { x: imageX, y: imageY, width, height });
     const lines = searchLines(source);
     if (!lines.length) continue;
     if (!font) {
@@ -179,8 +183,8 @@ async function makePdf(doc) {
     for (const [index, { text, box }] of lines.entries()) {
       const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
       if (!line) continue;
-      const x = box ? box.x0 * xScale : width * 0.05;
-      const y = box ? height - box.y1 * yScale : height - spacing * (index + 1);
+      const x = imageX + (box ? box.x0 * xScale : width * 0.05);
+      const y = imageY + height - (box ? box.y1 * yScale : spacing * (index + 1));
       const boxWidth = box ? (box.x1 - box.x0) * xScale : width * 0.9;
       const boxHeight = box ? (box.y1 - box.y0) * yScale : spacing * 0.8;
       const lineWidth = font.widthOfTextAtSize(line, 1);
@@ -203,7 +207,9 @@ export async function exportDocument(doc, format) {
     };
   }
   if (!doc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
-  if (format === 'pdf') return { blob: await makePdf(doc), filename: `${basename}.pdf` };
+  if (format === 'pdf' || format === 'pdf-original') {
+    return { blob: await makePdf(doc, format === 'pdf'), filename: `${basename}.pdf` };
+  }
   if (format === 'jpg') {
     if (doc.pages.length === 1) return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
     const { zip } = await import('fflate');

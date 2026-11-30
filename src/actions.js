@@ -117,7 +117,8 @@ export function openExport(doc) {
     ${dialogHeader('내보내기', `${doc.pages.length}장 · ${doc.title}`)}
     <div class="action-body">
       <div class="export-formats">
-        <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서</strong><small>${recognized ? '인식된 텍스트를 검색할 수 있는 PDF' : '모든 페이지를 하나의 PDF로'}</small></span>${icon('chevron')}</button>
+        <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>모든 페이지를 A4 세로 크기로${recognized ? ' · 텍스트 검색 가능' : ''}</small></span>${icon('chevron')}</button>
+        <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>페이지마다 이미지 크기 사용${recognized ? ' · 텍스트 검색 가능' : ''}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="jpg"><span class="format-icon jpg">JPG</span><span><strong>JPG 이미지</strong><small>${imageDescription}</small></span>${icon('chevron')}</button>
         <button type="button" class="format-row" data-format="txt" ${recognized ? '' : 'disabled'}><span class="format-icon txt">TXT</span><span><strong>텍스트 파일</strong><small>${recognized ? `문자 인식 결과 ${recognized}장` : '먼저 문자 인식을 실행해 주세요'}</small></span>${icon('chevron')}</button>
       </div>

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
 import { chromium } from 'playwright-core';
-import { extractText } from 'unpdf';
+import { extractImages, extractText, extractTextItems, getDocumentProxy } from 'unpdf';
 import { build, preview } from 'vite';
 
 async function videoFixture(path) {
@@ -314,11 +314,45 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.getByRole('button', { name: '내보내기' }).click();
-  const pdf = await download(page, dialog, /PDF 문서/);
-  const extracted = await extractText(new Uint8Array(pdf.bytes), { mergePages: true });
+  await screenshot(page, 'scanner-export');
+  const [a4File, originalFile] = [
+    await download(page, dialog, /PDF 문서 · A4 맞춤/),
+    await download(page, dialog, /PDF 문서 · 원본 크기/),
+  ];
+  const fitted = await getDocumentProxy(new Uint8Array(a4File.bytes));
+  const original = await getDocumentProxy(new Uint8Array(originalFile.bytes));
+  t.after(() => Promise.all([fitted.loadingTask.destroy(), original.loadingTask.destroy()]));
+  const extracted = await extractText(fitted, { mergePages: true });
   assert.equal(extracted.totalPages, 3);
   assert.match(extracted.text, /ARCHIVE COPY/i);
   assert.match(extracted.text.replace(/\s/g, ''), /서울도서관/);
+  assert.equal(original.numPages, 3);
+  const { items: [fittedText] } = await extractTextItems(fitted);
+  const { items: [originalText] } = await extractTextItems(original);
+  const near = (actual, expected) =>
+    assert.ok(Math.abs(actual - expected) < 0.02, `expected ${actual} to be near ${expected}`);
+  for (let number = 1; number <= 3; number++) {
+    const fittedPage = await fitted.getPage(number);
+    const originalPage = await original.getPage(number);
+    const [, , pageWidth, pageHeight] = fittedPage.view;
+    assert.deepEqual(fittedPage.view, [0, 0, 595.28, 841.89]);
+    const [image] = await extractImages(fitted, number);
+    const { width, height, bounds } = image;
+    assert.deepEqual(originalPage.view, [0, 0, width, height]);
+    const scale = Math.min(pageWidth / width, pageHeight / height);
+    near(bounds.width, width * scale);
+    near(bounds.height, height * scale);
+    near(bounds.x, (pageWidth - bounds.width) / 2);
+    near(bounds.y, (pageHeight - bounds.height) / 2);
+    if (number !== 1) continue;
+    const phrase = /ARCHIVE COPY/i;
+    const placed = fittedText.find(({ str }) => phrase.test(str));
+    const unscaled = originalText.find(({ str }) => phrase.test(str));
+    assert.ok(placed && unscaled, 'both exports contain the searchable OCR line');
+    near(placed.x, bounds.x + unscaled.x * scale);
+    near(placed.y, bounds.y + unscaled.y * scale);
+    near(placed.fontSize, unscaled.fontSize * scale);
+  }
   const jpg = await download(page, dialog, /JPG 이미지/);
   assert.deepEqual(Object.keys(unzipSync(jpg.bytes)), ['archive-001.jpg', 'archive-002.jpg', 'archive-003.jpg']);
   const txt = await download(page, dialog, /텍스트 파일/);
