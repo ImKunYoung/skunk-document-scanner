@@ -97,8 +97,7 @@ async function openDocument(id, replace = false) {
 }
 
 async function saveDoc(doc, options) {
-  const next = { ...doc, updatedAt: Date.now() };
-  const summary = await library.save(next, options);
+  const { doc: next, summary } = await library.save({ ...doc, updatedAt: Date.now() }, options);
   summaries.set(next.id, summary);
   if (activeDoc?.id === next.id) activeDoc = next;
   return next;

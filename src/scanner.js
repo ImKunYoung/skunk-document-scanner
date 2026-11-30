@@ -183,7 +183,9 @@ export function openScanner({ importOnly, append, onFinish }) {
     for (const [index, file] of Array.from(selected).entries()) {
       say(`사진을 보정하는 중… ${index + 1} / ${selected.length}`);
       try {
-        if (file.type && !file.type.startsWith('image/')) throw new Error('이미지 파일만 가져올 수 있어요.');
+        if (file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/')) {
+          throw new Error('이미지 파일만 가져올 수 있어요.');
+        }
         const count = await append(file, { mode });
         noteSaved(count);
         imported += count;
