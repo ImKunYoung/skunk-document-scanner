@@ -127,10 +127,10 @@ async function screenshot(page, name) {
   await page.screenshot({ path: `test-results/${name}.png`, animations: 'disabled' });
 }
 
-test('installed build: offline image and book scans, bilingual OCR, searchable exports and camera capture', { timeout: 45_000 }, async (t) => {
+async function startApp(t, camera = false) {
   const work = await mkdtemp(join(tmpdir(), 'skunk-scan-test-'));
   const outDir = join(work, 'site');
-  const feed = join(work, 'document.y4m');
+  const feed = camera ? join(work, 'document.y4m') : null;
   let server;
   let browser;
   t.after(async () => {
@@ -141,14 +141,85 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
     });
     await rm(work, { recursive: true, force: true });
   });
-  await Promise.all([build({ logLevel: 'error', build: { outDir, emptyOutDir: true } }), videoFixture(feed)]);
+  await Promise.all([build({ logLevel: 'error', build: { outDir, emptyOutDir: true } }), feed && videoFixture(feed)]);
   server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   browser = await chromium.launch({
     executablePath: process.env.BROWSER_PATH || undefined,
     headless: true,
-    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${feed}`],
+    args: feed ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${feed}`] : [],
   });
+  return { browser, origin };
+}
+
+test('generic image imports and cross-tab document conflicts', { timeout: 30_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const context = await browser.newContext();
+  context.setDefaultTimeout(7000);
+  const [first, stale] = await Promise.all([context.newPage(), context.newPage()]);
+  await first.bringToFront();
+  await first.goto(origin);
+  await first.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const firstDialog = first.getByRole('dialog');
+  const photo = {
+    name: 'shared.png',
+    mimeType: 'application/octet-stream',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+  await firstDialog.locator('input[type=file]').setInputFiles(photo);
+  await firstDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await first.getByRole('heading', { name: 'shared' }).waitFor();
+  await stale.goto(first.url());
+  await stale.getByRole('heading', { name: 'shared' }).waitFor();
+  await first.bringToFront();
+  const staleDialog = stale.getByRole('dialog');
+
+  await first.getByRole('button', { name: '문자 인식', exact: true }).click();
+  await firstDialog.getByLabel('현재 페이지 텍스트').fill('먼저 저장한 텍스트');
+  await firstDialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await firstDialog.getByText('텍스트를 저장했어요.').waitFor();
+  await firstDialog.getByRole('button', { name: '닫기' }).click();
+  await first.getByText('텍스트 있음', { exact: true }).waitFor();
+  await first.getByRole('button', { name: '사진 추가' }).click();
+  await firstDialog.locator('input[type=file]').setInputFiles(photo);
+  await firstDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await first.getByRole('button', { name: /^2페이지/ }).waitFor();
+
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '문자 인식', exact: true }).click();
+  const draft = staleDialog.getByLabel('현재 페이지 텍스트');
+  await draft.fill('다른 탭에서 수정 중인 텍스트');
+  await staleDialog.getByRole('button', { name: '텍스트 저장' }).click();
+  await staleDialog.getByRole('status').filter({ hasText: /문서가 변경됐어요.*새로고침/ }).waitFor();
+  assert.equal(await draft.inputValue(), '다른 탭에서 수정 중인 텍스트');
+  await staleDialog.getByRole('button', { name: '수정 취소' }).click();
+  await staleDialog.getByRole('button', { name: '닫기' }).click();
+  await stale.getByRole('button', { name: '문서 삭제' }).click();
+  await staleDialog.getByRole('button', { name: '삭제', exact: true }).click();
+  await staleDialog.getByRole('status').filter({ hasText: /문서가 변경됐어요.*새로고침/ }).waitFor();
+  await staleDialog.getByRole('button', { name: '취소' }).click();
+
+  await first.bringToFront();
+  await first.reload();
+  await first.getByRole('button', { name: /^2페이지/ }).waitFor();
+  await first.getByRole('button', { name: '문자 인식', exact: true }).click();
+  assert.equal(await firstDialog.getByLabel('현재 페이지 텍스트').inputValue(), '먼저 저장한 텍스트');
+  await firstDialog.getByRole('button', { name: '닫기' }).click();
+  await first.getByRole('button', { name: '문서 삭제' }).click();
+  await firstDialog.getByRole('button', { name: '삭제', exact: true }).click();
+  await first.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+
+  await stale.bringToFront();
+  await stale.getByRole('button', { name: '문서 이름 변경' }).click();
+  await staleDialog.getByLabel('문서 이름').fill('다시 생성되면 안 되는 문서');
+  await staleDialog.getByRole('button', { name: '이름 저장' }).click();
+  await staleDialog.getByRole('status').filter({ hasText: /문서가 삭제됐어요.*새로고침/ }).waitFor();
+  await stale.reload();
+  await stale.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+});
+
+test('installed build: offline image and book scans, bilingual OCR, searchable exports and camera capture', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, true);
   const [documentPhoto, bookPhoto] = await photoFixtures(browser);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
   const page = await context.newPage();
