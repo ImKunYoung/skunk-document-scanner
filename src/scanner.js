@@ -12,6 +12,7 @@ function sceneDifference(a, b) {
 }
 
 export function openScanner({ importOnly, append, onFinish }) {
+  const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let saved = 0;
   let stream;
@@ -32,7 +33,7 @@ export function openScanner({ importOnly, append, onFinish }) {
           <label><input type="radio" name="mode" value="document" checked><span>${icon('file')}문서</span></label>
           <label><input type="radio" name="mode" value="book"><span>${icon('book')}책 · 두 장</span></label>
         </fieldset>
-        ${importOnly ? '' : '<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>'}
+        ${liveCamera ? '<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>' : ''}
       </div>
       ${importOnly ? `<label class="drop-zone" for="scan-files" tabindex="0">
         <span class="drop-icon">${icon('images')}</span><strong>사진을 선택하거나 여기에 놓기</strong>
@@ -41,13 +42,17 @@ export function openScanner({ importOnly, append, onFinish }) {
         <video playsinline muted hidden aria-label="카메라 미리보기"></video>
         <svg class="camera-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" hidden><polygon/></svg>
         <div class="camera-guides" aria-hidden="true"><i></i><i></i><i></i><i></i><b hidden></b></div>
-        <div class="camera-start"><span>${icon('camera')}</span><button type="button" class="button camera-on" data-start>카메라 켜기</button><small>카메라 권한이 필요합니다.</small></div>
+        <div class="camera-start"><span>${icon('camera')}</span>
+          <button type="button" class="button camera-on" data-start>${liveCamera ? '카메라 켜기' : '사진 촬영'}</button>
+          <small>${liveCamera ? '카메라 권한이 필요합니다.' : '기기에 따라 카메라 또는 사진 선택 창이 열립니다.'}</small>
+        </div>
       </div>`}
-      <p class="scan-status" role="status">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.'}</p>
+      <p class="scan-status" role="status">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
       <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
+      ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
       <div class="scanner-controls">
         ${importOnly ? '' : `<button type="button" class="button quiet" data-file>${icon('images')}<span>사진 선택</span></button>
-          <button type="button" class="shutter" aria-label="촬영" data-shutter disabled>${icon('camera')}</button>`}
+          ${liveCamera ? `<button type="button" class="shutter" aria-label="촬영" data-shutter disabled>${icon('camera')}</button>` : ''}`}
         <button type="button" class="button primary" data-done>${importOnly ? '닫기' : '완료'}</button>
       </div>
     </div>`, () => {
@@ -65,6 +70,7 @@ export function openScanner({ importOnly, append, onFinish }) {
   const stage = dialog.querySelector('.camera-stage');
   const startButton = dialog.querySelector('[data-start]');
   const files = dialog.querySelector('#scan-files');
+  const capture = dialog.querySelector('[data-capture]');
   const drop = dialog.querySelector('.drop-zone');
   const status = dialog.querySelector('.scan-status');
   const done = dialog.querySelector('[data-done]');
@@ -137,10 +143,6 @@ export function openScanner({ importOnly, append, onFinish }) {
 
   async function startCamera() {
     if (starting || stream) return;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      say('카메라는 HTTPS 또는 localhost에서만 사용할 수 있어요. 사진을 가져올 수 있습니다.');
-      return;
-    }
     starting = true;
     startButton.disabled = true;
     say('카메라를 여는 중…');
@@ -193,7 +195,6 @@ export function openScanner({ importOnly, append, onFinish }) {
         failure ||= message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.');
       }
     }
-    files.value = '';
     say(`${imported ? `${imported}장을 저장했어요. ` : ''}${failure || '더 가져오거나 완료를 누르세요.'}`);
     lock(false);
   }
@@ -212,10 +213,17 @@ export function openScanner({ importOnly, append, onFinish }) {
       say(auto.checked ? '종이 테두리가 보이도록 카메라를 맞춰 주세요.' : '자동 촬영을 껐어요. 촬영 버튼으로 스캔하세요.');
     }
   });
-  startButton?.addEventListener('click', startCamera);
+  startButton?.addEventListener('click', liveCamera ? startCamera : () => capture.click());
   shutter?.addEventListener('click', () => void shoot());
   dialog.querySelector('[data-file]')?.addEventListener('click', () => files.click());
-  files.addEventListener('change', () => void bring(files.files));
+  function importInput(input) {
+    input.addEventListener('change', async () => {
+      await bring(input.files);
+      input.value = '';
+    });
+  }
+  importInput(files);
+  if (capture) importInput(capture);
   done.addEventListener('click', () => dialog.close());
   drop?.addEventListener('keydown', (event) => {
     if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); files.click(); }
