@@ -142,7 +142,7 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .page-list { max-height: min(54dvh, 540px); overflow: auto; display: grid; gap: 4px; padding: 0 8px; }
 .page-row { display: flex; align-items: center; gap: 9px; padding: 6px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink); text-align: left; }
 .page-row:hover { background: var(--soft); }
-.page-row[aria-current] { background: var(--soft); border-color: #bbd4bf; }
+.page-row[aria-current] { background: var(--mint); border-color: var(--green); box-shadow: inset 3px 0 0 var(--green); }
 .page-thumb { display: grid; place-items: center; flex: 0 0 40px; height: 46px; border-radius: 4px; background: #e1eae0; }
 .page-thumb img { max-width: 35px; max-height: 42px; object-fit: contain; }
 .page-name { flex: 1; min-width: 0; }
@@ -175,7 +175,11 @@ dialog::backdrop { background: #12251db0; }
 .segmented input:focus-visible + span { outline: 2px solid #2b7958; outline-offset: 1px; }
 .segmented > button, .segmented label > span { display: inline-flex; align-items: center; justify-content: center; min-height: 35px; gap: 6px; padding: 5px 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; white-space: nowrap; }
 .segmented label .icon { width: 16px; height: 16px; }
-.segmented input:checked + span, .segmented button[aria-pressed=true] { border-color: #dbe4da; background: var(--white); color: var(--green); box-shadow: 0 1px 3px #172d2210; }
+.segmented input:checked + span, .segmented button[aria-pressed=true] { border-color: var(--green-dark); background: var(--green); color: var(--white); box-shadow: 0 1px 3px #172d2224; }
+@media (forced-colors: active) {
+  .page-row[aria-current] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -2px; }
+  .segmented input:checked + span, .segmented button[aria-pressed=true] { border-color: Highlight; background: Highlight; color: HighlightText; }
+}
 .segmented input:disabled + span { opacity: .6; cursor: not-allowed; }
 .switch { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; color: var(--green); font-size: 13px; font-weight: 700; cursor: pointer; }
 .switch input { width: 17px; height: 17px; margin: 0; accent-color: var(--green); }
