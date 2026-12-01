@@ -127,7 +127,7 @@ async function screenshot(page, name) {
   await page.screenshot({ path: `test-results/${name}.png`, animations: 'disabled' });
 }
 
-async function startApp(t, camera = false) {
+async function startApp(t, camera = false, host = '127.0.0.1') {
   const work = await mkdtemp(join(tmpdir(), 'skunk-scan-test-'));
   const outDir = join(work, 'site');
   const feed = camera ? join(work, 'document.y4m') : null;
@@ -142,15 +142,52 @@ async function startApp(t, camera = false) {
     await rm(work, { recursive: true, force: true });
   });
   await Promise.all([build({ logLevel: 'error', build: { outDir, emptyOutDir: true } }), feed && videoFixture(feed)]);
-  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0, allowedHosts: [host] } });
+  const origin = `http://${host}:${server.httpServer.address().port}`;
   browser = await chromium.launch({
     executablePath: process.env.BROWSER_PATH || undefined,
     headless: true,
-    args: feed ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${feed}`] : [],
+    args: [
+      ...(feed ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${feed}`] : []),
+      ...(host === '127.0.0.1' ? [] : [`--host-resolver-rules=MAP ${host} 127.0.0.1`, '--no-proxy-server']),
+    ],
   });
   return { browser, origin };
 }
+
+test('insecure HTTP camera fallback saves photos and keeps multi-file import', { timeout: 15_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, false, 'scanner.test');
+  const page = await browser.newPage();
+  await page.goto(origin);
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  await page.getByRole('button', { name: '새 스캔' }).click();
+  const dialog = page.getByRole('dialog');
+  assert.equal(await dialog.getByLabel('자동 촬영').count(), 0);
+  const photo = {
+    name: 'capture.png',
+    mimeType: 'image/png',
+    buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
+  };
+  async function choose(name) {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 5000 }),
+      dialog.getByRole('button', { name }).click(),
+    ]);
+    return chooser;
+  }
+  const capture = await choose('사진 촬영');
+  assert.equal(await capture.element().getAttribute('capture'), 'environment');
+  assert.equal(capture.isMultiple(), false);
+  await capture.setFiles(photo);
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+
+  const picker = await choose('사진 선택');
+  assert.equal(await picker.element().getAttribute('capture'), null);
+  await picker.setFiles([photo, { ...photo, name: 'second.png' }]);
+  await dialog.getByRole('button', { name: '완료 · 3장' }).click();
+  await page.getByRole('heading', { name: 'capture' }).waitFor();
+  assert.equal(await page.locator('.page-row').count(), 3);
+});
 
 test('generic image imports and cross-tab document conflicts', { timeout: 30_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
