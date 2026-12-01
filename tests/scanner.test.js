@@ -441,3 +441,27 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   assert.equal(await phone.locator('.page-row').count(), 2);
   await mobile.close();
 });
+
+test('manifest computes distinct PWA install IDs per subpath deployment on the same origin', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
+  assert.equal('id' in manifest, false);
+
+  const computeManifestIds = (manifestUrl) => {
+    const startUrl = new URL(manifest.start_url, manifestUrl).href;
+    const scope = new URL(manifest.scope, manifestUrl).href;
+    const id = manifest.id ? new URL(manifest.id, new URL(startUrl).origin).href : startUrl;
+    return { startUrl, scope, id };
+  };
+
+  const beta = computeManifestIds('https://example.com/beta/manifest.webmanifest');
+  const stable = computeManifestIds('https://example.com/stable/manifest.webmanifest');
+  assert.equal(beta.startUrl, 'https://example.com/beta/');
+  assert.equal(beta.scope, 'https://example.com/beta/');
+  assert.equal(beta.id, 'https://example.com/beta/');
+  assert.equal(stable.startUrl, 'https://example.com/stable/');
+  assert.equal(stable.scope, 'https://example.com/stable/');
+  assert.equal(stable.id, 'https://example.com/stable/');
+  assert.notEqual(beta.id, stable.id);
+});
