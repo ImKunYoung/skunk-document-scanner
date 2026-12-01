@@ -262,8 +262,15 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
   const errors = [];
+  const externalRequests = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (entry) => { if (entry.type() === 'error') t.diagnostic(entry.text()); });
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith('data:') && !url.startsWith('blob:')) {
+      externalRequests.push(url);
+    }
+  });
   await page.goto(origin);
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
@@ -401,6 +408,7 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await page.locator('.back-link').click();
   await page.getByRole('searchbox').fill('도서관');
   await page.getByRole('button', { name: /archive/ }).waitFor();
+  assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
   await context.close();
 
