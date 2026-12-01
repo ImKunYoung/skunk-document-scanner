@@ -442,11 +442,13 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await mobile.close();
 });
 
-test('manifest computes distinct PWA install IDs per subpath deployment on the same origin', async () => {
+test('manifest omits id and computes distinct synthetic subpath IDs', async () => {
   const manifest = JSON.parse(await readFile(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
   assert.equal(manifest.start_url, './');
   assert.equal(manifest.scope, './');
   assert.equal('id' in manifest, false);
+
+  // Synthetic URL calculation verifying how browsers derive distinct IDs from start_url per subpath.
 
   const computeManifestIds = (manifestUrl) => {
     const startUrl = new URL(manifest.start_url, manifestUrl).href;
