@@ -141,13 +141,16 @@ export function openExport(doc) {
       const { exportDocument } = await import('./output.js');
       const { blob, filename } = await exportDocument(doc, button.dataset.format);
       url = URL.createObjectURL(blob);
-      file = new File([blob], filename, { type: blob.type });
+      file = prepareShareFile(blob, filename);
+      const canShare = Boolean(file && navigator.canShare?.({ files: [file] }));
       anchor.href = url;
       anchor.download = filename;
       ready.querySelector('.filename').textContent = filename;
-      share.hidden = !navigator.canShare?.({ files: [file] });
+      share.hidden = !canShare;
       ready.hidden = false;
-      status.textContent = '파일을 준비했어요.';
+      status.textContent = canShare
+        ? '파일을 준비했어요.'
+        : '파일을 준비했어요. 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.';
     } catch (error) {
       console.error('Scan export failed:', error);
       status.textContent = message(error, '파일을 만들지 못했어요.');
@@ -160,6 +163,14 @@ export function openExport(doc) {
     try { await navigator.share({ files: [file] }); }
     catch (error) { if (error.name !== 'AbortError') status.textContent = '공유할 수 없어요. 파일 저장을 사용해 주세요.'; }
   });
+}
+
+const SHAREABLE_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/plain']);
+
+export function prepareShareFile(blob, filename) {
+  const type = (blob.type || '').split(';')[0].trim().toLowerCase();
+  if (!SHAREABLE_TYPES.has(type)) return null;
+  return new File([blob], filename, { type });
 }
 
 export function openConfirm({ title, description, confirm, onSaved }) {
