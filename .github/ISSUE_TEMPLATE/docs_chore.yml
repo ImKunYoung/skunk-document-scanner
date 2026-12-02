@@ -1,0 +1,21 @@
+name: 문서 / 운영 작업
+description: 문서 작성, 가이드 정비, CI/빌드 개선 등 개발·운영 작업을 등록합니다.
+labels: ["documentation"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 배경 및 작업 내용
+      description: 무엇을 왜 정리하거나 개선해야 하는지 설명해 주세요.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: 완료 조건
+      value: |
+        - [ ] 대상 문서 또는 설정이 최신 저장소 상태와 일치한다.
+        - [ ] 관련 링크와 명령어가 실제로 유효하다.
+    validations:
+      required: true

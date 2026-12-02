@@ -1,0 +1,60 @@
+name: 버그 제보
+description: 예상대로 동작하지 않는 결함이나 오류를 제보합니다.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈 작성 전 [`CONTRIBUTING.md`](../../blob/master/CONTRIBUTING.md)의 이슈 작성 규칙을 확인해 주세요.
+        하나의 이슈에는 하나의 문제만 다룹니다.
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 우선순위
+      description: 문제의 심각도에 맞는 우선순위를 선택해 주세요.
+      options:
+        - P0 (데이터 손실 · 실행 불가 · 치명적 결함)
+        - P1 (핵심 기능 장애)
+        - P2 (주요 사용성 · 성능 · 호환성 결함)
+        - P3 (경미한 결함 · 보완)
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact_and_cause
+    attributes:
+      label: 영향과 원인
+      description: 사용자에게 어떤 영향이 있는지, 확인되거나 추정되는 원인이 무엇인지 작성해 주세요. (추정인 경우 추정임을 명시)
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 재현 방법 및 환경
+      description: 재현 단계와 실행 환경(OS, 브라우저, HTTPS/HTTP, 서브경로, 오프라인 여부)을 적어 주세요.
+      placeholder: |
+        1. ...
+        2. ...
+        - 환경: (예: Chrome 13x / Android / HTTPS 서브경로 / 오프라인)
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 근거 (코드 · 커밋 · 로그)
+      description: 관련 파일·라인 링크, 기준 커밋 해시, 콘솔 오류나 스크린샷이 있다면 첨부해 주세요.
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: 완료 조건
+      description: 검증 가능한 완료 기준과 유지해야 할 기존 동작을 체크리스트로 작성해 주세요.
+      value: |
+        - [ ] 문제가 재현되지 않고 기대 동작을 수행한다.
+        - [ ] 기존 정상 흐름과 데이터 호환성을 유지한다.
+        - [ ] 회귀 테스트를 추가하고 `npm run build` 및 `npm test`가 통과한다.
+    validations:
+      required: true
