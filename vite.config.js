@@ -20,16 +20,23 @@ export default defineConfig({
         this.emitFile({ type: 'asset', fileName: 'licenses/gowun-dodum.txt', source: fontNotice });
         const names = Object.keys(bundle).sort();
         const files = [...new Set(['index.html', ...publicFiles, ...names])];
+        const hashes = {};
+        for (const file of files) {
+          if (file.startsWith('assets/')) continue;
+          const entry = bundle[file];
+          const data = entry
+            ? (entry.type === 'asset' ? entry.source : entry.code)
+            : readFileSync(new URL(`./public/${file}`, import.meta.url));
+          hashes[file] = createHash('sha256').update(data).digest('hex');
+        }
         const revision = createHash('sha256');
         const worker = readFileSync(new URL('./src/sw.js', import.meta.url), 'utf8');
         revision.update(worker).update(fontNotice).update(names.join('\0'));
-        for (const name of publicFiles) revision.update(readFileSync(new URL(`./public/${name}`, import.meta.url)));
-        const html = bundle['index.html'];
-        if (html?.type === 'asset') revision.update(html.source);
+        for (const file of files) if (hashes[file]) revision.update(hashes[file]);
         this.emitFile({
           type: 'asset',
           fileName: 'sw.js',
-          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\n${worker}`,
+          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
         });
       },
     },
