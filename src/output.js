@@ -100,11 +100,12 @@ export async function recognizePages(images, language, onProgress, onPage) {
   onProgress?.(0);
 
   let worker;
+  let reused = false;
   if (cachedOcrEngine && cachedOcrEngine.language === language) {
     clearTimeout(cachedOcrEngine.timer);
     worker = cachedOcrEngine.worker;
     cachedOcrEngine = null;
-    report(0.2);
+    reused = true;
   } else {
     releaseOcrWorker();
     const langs = await Promise.all(language.split('+').map(async (code) => ({
@@ -131,6 +132,7 @@ export async function recognizePages(images, language, onProgress, onPage) {
 
   let succeeded = false;
   try {
+    if (reused) report(0.2);
     const results = [];
     for (let i = 0; i < images.length; i++) {
       const buffer = await images[i].arrayBuffer();
