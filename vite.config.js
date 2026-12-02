@@ -1,9 +1,28 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 const publicFiles = ['manifest.webmanifest', 'scan.svg', 'scan-192.png', 'scan-512.png'];
+
+const MIT_LICENSE_TEXT = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
 
 function buildThirdPartyNotices(rootDir) {
   const lock = JSON.parse(readFileSync(join(rootDir, 'package-lock.json'), 'utf8'));
@@ -13,10 +32,12 @@ function buildThirdPartyNotices(rootDir) {
     const name = pkgPath.replace(/^node_modules\//, '');
     const dir = join(rootDir, pkgPath);
     let source = info.resolved || '';
+    let author = '';
     try {
       const meta = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
       const repo = typeof meta.repository === 'string' ? meta.repository : meta.repository?.url;
       source = meta.homepage || repo || source;
+      author = typeof meta.author === 'string' ? meta.author : meta.author?.name || '';
     } catch {}
     let noticeFiles = [];
     if (existsSync(dir)) {
@@ -28,6 +49,12 @@ function buildThirdPartyNotices(rootDir) {
       file: f,
       content: readFileSync(join(dir, f), 'utf8').trim(),
     }));
+    if (!texts.length && info.license === 'MIT') {
+      texts.push({
+        file: 'LICENSE',
+        content: `Copyright (c) ${author || name}\n\n${MIT_LICENSE_TEXT}`,
+      });
+    }
     entries.push({ name, version: info.version, license: info.license || 'UNKNOWN', source, texts });
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -70,7 +97,7 @@ export default defineConfig({
       handler(_, bundle) {
         const fontNotice = readFileSync(new URL('./node_modules/@expo-google-fonts/gowun-dodum/LICENSE_FONT', import.meta.url));
         this.emitFile({ type: 'asset', fileName: 'licenses/gowun-dodum.txt', source: fontNotice });
-        const thirdPartyNotices = buildThirdPartyNotices(new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+        const thirdPartyNotices = buildThirdPartyNotices(fileURLToPath(new URL('.', import.meta.url)));
         this.emitFile({ type: 'asset', fileName: 'licenses/third-party-notices.txt', source: thirdPartyNotices });
         const names = Object.keys(bundle).sort();
         const files = [...new Set(['index.html', ...publicFiles, 'licenses/gowun-dodum.txt', 'licenses/third-party-notices.txt', ...names])];
