@@ -12,7 +12,7 @@ Offline-first PWA document scanner with local bilingual OCR (`kor` + `eng`), sea
 
 ```bash
 npm ci
-npx playwright-core install chromium
+npx playwright-core install --with-deps chromium
 ```
 
 If you already have a local Chromium/Chrome binary, you can skip the Playwright download and pass `BROWSER_PATH`:

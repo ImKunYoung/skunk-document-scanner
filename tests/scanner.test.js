@@ -255,6 +255,15 @@ test('generic image imports and cross-tab document conflicts', { timeout: 30_000
   await stale.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
 });
 
+function isAllowedRequestUrl(url, origin) {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === origin || parsed.protocol === 'data:' || parsed.protocol === 'blob:';
+  } catch {
+    return false;
+  }
+}
+
 test('installed build: offline image and book scans, bilingual OCR, searchable exports and camera capture', { timeout: 45_000 }, async (t) => {
   const { browser, origin } = await startApp(t, true);
   const [documentPhoto, bookPhoto] = await photoFixtures(browser);
@@ -267,7 +276,7 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   page.on('console', (entry) => { if (entry.type() === 'error') t.diagnostic(entry.text()); });
   context.on('request', (request) => {
     const url = request.url();
-    if (!url.startsWith(origin) && !url.startsWith('data:') && !url.startsWith('blob:')) {
+    if (!isAllowedRequestUrl(url, origin)) {
       externalRequests.push(url);
     }
   });
@@ -474,4 +483,48 @@ test('manifest omits id and computes distinct synthetic subpath IDs', async () =
   assert.equal(stable.scope, 'https://example.com/stable/');
   assert.equal(stable.id, 'https://example.com/stable/');
   assert.notEqual(beta.id, stable.id);
+});
+
+test('installed build: zero external network requests during online scan, OCR and export', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, true);
+  const [documentPhoto] = await photoFixtures(browser);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const errors = [];
+  const externalRequests = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  context.on('request', (request) => {
+    const url = request.url();
+    if (!isAllowedRequestUrl(url, origin)) {
+      externalRequests.push(url);
+    }
+  });
+
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.onLine), true);
+
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  let dialog = page.getByRole('dialog');
+  await dialog.locator('input[type=file]').setInputFiles(documentPhoto);
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.getByRole('heading', { name: 'archive' }).waitFor();
+
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+  await dialog.getByText('문자 인식을 완료했어요.', { exact: true }).waitFor({ timeout: 15_000 });
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '내보내기' }).click();
+  dialog = page.getByRole('dialog');
+  await download(page, dialog, /PDF 문서 · A4 맞춤/);
+  await download(page, dialog, /JPG 이미지/);
+  await download(page, dialog, /텍스트 파일/);
+  await dialog.getByRole('button', { name: '닫기' }).click();
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+  await context.close();
 });
