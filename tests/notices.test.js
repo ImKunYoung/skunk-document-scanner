@@ -39,4 +39,10 @@ test('dist includes third-party notices for all production dependencies and link
 
   const views = readFileSync(join(rootDir, 'src/views.js'), 'utf8');
   assert.match(views, /href="\.\/licenses\/third-party-notices\.txt"/, 'UI should link to third-party-notices.txt');
+
+  assert.match(
+    notices,
+    /No license or copyright notice file was included in the @tesseract\.js-data\/eng@/,
+    'packages without a license file should surface the missing attribution instead of synthesizing copyright',
+  );
 });
