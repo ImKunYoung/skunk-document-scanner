@@ -69,6 +69,20 @@ function createOcrWorker() {
   return { run, terminate: () => worker.terminate() };
 }
 
+const OCR_IDLE_MS = 30_000;
+let cachedOcrEngine = null;
+
+export function releaseOcrWorker() {
+  if (!cachedOcrEngine) return;
+  clearTimeout(cachedOcrEngine.timer);
+  cachedOcrEngine.worker.terminate();
+  cachedOcrEngine = null;
+}
+
+if (typeof globalThis.addEventListener === 'function') {
+  globalThis.addEventListener('pagehide', releaseOcrWorker);
+}
+
 export async function recognizePages(images, language, onProgress, onPage) {
   if (!['kor+eng', 'kor', 'eng'].includes(language)) throw new Error('지원하지 않는 인식 언어입니다.');
   if (images.length === 0) {
@@ -84,22 +98,41 @@ export async function recognizePages(images, language, onProgress, onPage) {
     }
   }
   onProgress?.(0);
-  const langs = await Promise.all(language.split('+').map(async (code) => ({
-    code,
-    data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델')),
-  })));
-  const worker = createOcrWorker();
-  try {
-    function reportStartup({ status, progress }) {
-      const range = startupProgress[status];
-      if (range) report(range[0] + range[1] * progress);
+
+  let worker;
+  let reused = false;
+  if (cachedOcrEngine && cachedOcrEngine.language === language) {
+    clearTimeout(cachedOcrEngine.timer);
+    worker = cachedOcrEngine.worker;
+    cachedOcrEngine = null;
+    reused = true;
+  } else {
+    releaseOcrWorker();
+    const langs = await Promise.all(language.split('+').map(async (code) => ({
+      code,
+      data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델')),
+    })));
+    worker = createOcrWorker();
+    try {
+      function reportStartup({ status, progress }) {
+        const range = startupProgress[status];
+        if (range) report(range[0] + range[1] * progress);
+      }
+      // The worker treats URLs not ending in "js" as directories.
+      const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
+      await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], 60_000);
+      await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
+        langs.map(({ data }) => data.buffer), 60_000);
+      await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], 60_000);
+    } catch (error) {
+      worker.terminate();
+      throw error;
     }
-    // The worker treats URLs not ending in "js" as directories.
-    const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
-    await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], 60_000);
-    await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
-      langs.map(({ data }) => data.buffer), 60_000);
-    await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], 60_000);
+  }
+
+  let succeeded = false;
+  try {
+    if (reused) report(0.2);
     const results = [];
     for (let i = 0; i < images.length; i++) {
       const buffer = await images[i].arrayBuffer();
@@ -123,9 +156,13 @@ export async function recognizePages(images, language, onProgress, onPage) {
       await onPage?.(i, page);
       report(0.2 + 0.8 * (i + 1) / images.length);
     }
+    succeeded = true;
+    const timer = setTimeout(releaseOcrWorker, OCR_IDLE_MS);
+    timer.unref?.();
+    cachedOcrEngine = { worker, language, timer };
     return results;
   } finally {
-    worker.terminate();
+    if (!succeeded) worker.terminate();
   }
 }
 
