@@ -27,6 +27,6 @@ self.addEventListener('fetch', (event) => {
   if (!navigation && !urls.has(url)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
-    return (await cache.match(navigation ? entry : url)) ?? fetch(request);
+    return (await cache.match(urls.has(url) ? url : entry)) ?? fetch(request);
   })());
 });
