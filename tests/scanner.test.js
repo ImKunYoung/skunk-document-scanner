@@ -265,7 +265,7 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   const externalRequests = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (entry) => { if (entry.type() === 'error') t.diagnostic(entry.text()); });
-  page.on('request', (request) => {
+  context.on('request', (request) => {
     const url = request.url();
     if (!url.startsWith(origin) && !url.startsWith('data:') && !url.startsWith('blob:')) {
       externalRequests.push(url);
