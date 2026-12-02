@@ -55,4 +55,5 @@ npm test        # 전체 테스트 실행 (node --test tests/*.test.js)
 - **이슈 기반 작업**: 이슈의 `영향과 원인`, `근거`, `완료 조건`을 먼저 확인하고, 모든 완료 조건을 충족하도록 구현·검증합니다.
 - **테스트 추가**: 버그 수정에는 회귀 테스트를, 신규 기능에는 핵심 동작 검증 테스트를 `tests/*.test.js`에 추가합니다.
 - **이슈·PR·커밋 규칙**: 자세한 작성 기준은 [`CONTRIBUTING.md`](CONTRIBUTING.md), [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), `.github/ISSUE_TEMPLATE/`를 따릅니다.
+- **PowerShell에서 `gh` 본문 전달 규칙**: PowerShell의 큰따옴표(`"..."`) 문자열에서는 백틱(`` ` ``)이 이스케이프 문자로 해석되어 마크다운이 깨지므로, `gh pr create`, `gh issue create`, `gh pr edit` 등 본문을 전달할 때는 `--body "..."` 대신 작은따옴표 히어 스트링(`@' ... '@ | gh ... --body-file -`) 또는 파일(`--body-file`)을 사용합니다.
 - **기본 브랜치**: 이 저장소의 기본 브랜치는 `master`입니다. 작업 전 최신 `origin/master`를 기준으로 브랜치를 생성합니다.
