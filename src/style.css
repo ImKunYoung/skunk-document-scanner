@@ -241,6 +241,13 @@ dialog::backdrop { background: #12251db0; }
 .field textarea { resize: vertical; line-height: 1.55; }
 .action-body progress { width: 100%; height: 11px; accent-color: var(--green); }
 .actions-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.ocr-guard, .preserved-ocr { display: grid; gap: 9px; min-width: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--soft); }
+.ocr-guard p { color: var(--ink); font-size: 13px; line-height: 1.5; }
+.preserved-ocr-header { display: grid; gap: 3px; }
+.preserved-ocr-header strong { color: var(--ink); font-size: 13px; }
+.preserved-ocr-header p { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.preserved-ocr-text { margin: 0; max-height: 140px; overflow: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); color: var(--ink); font-family: inherit; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ocr-guard .button, .preserved-ocr .button { min-height: 37px; padding: 6px 12px; font-size: 13px; }
 .export-formats { display: grid; gap: 7px; }
 .format-row { display: grid; grid-template-columns: 46px minmax(0, 1fr) 18px; align-items: center; gap: 10px; min-height: 63px; padding: 9px; border: 1px solid var(--line); border-radius: 10px; background: #fcfdfa; color: var(--ink); text-align: left; }
 .format-row:hover:not(:disabled) { background: var(--soft); }

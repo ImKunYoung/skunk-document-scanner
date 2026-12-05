@@ -1,5 +1,5 @@
 import './style.css';
-import { openConfirm, openExport, openRecognition, openRename } from './actions.js';
+import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
 import { openEditor } from './editor.js';
 import { openScanner } from './scanner.js';
 import { openLibrary } from './store.js';
@@ -138,20 +138,42 @@ async function editPage(doc, page) {
   const original = await library.source(page.sourceId);
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
   const siblings = doc.pages.filter((item) => item.sourceId === original.id);
+  let preservedCount = 0;
   await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side),
     async save(settings, renders) {
-      const { erasures: oldSpots, ...oldGeometry } = original.settings;
-      const { erasures: newSpots, ...geometry } = settings;
-      const geometryChanged = JSON.stringify(oldGeometry) !== JSON.stringify(geometry);
+      const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = original.settings;
+      const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
+      const filterChanged = oldFilter !== newFilter;
+      const spatialChanged = JSON.stringify(oldSpatial) !== JSON.stringify(newSpatial);
+      let nextPreservedCount = 0;
       const changed = await Promise.all(doc.pages.map(async (item) => {
         if (item.sourceId !== original.id) return item;
         const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
-        if (!geometryChanged && JSON.stringify(spots(oldSpots)) === JSON.stringify(spots(newSpots))) return item;
+        const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
+        if (!filterChanged && !spatialChanged && !spotsChanged) return item;
         const image = renders[item.side];
-        return { ...item, image: await canvasBlob(image), width: image.width, height: image.height, ocr: null };
+        if (!spatialChanged && !spotsChanged) {
+          return { ...item, image: await canvasBlob(image), width: image.width, height: image.height };
+        }
+        const edited = isEditedOcr(item.ocr);
+        if (edited) nextPreservedCount += 1;
+        return {
+          ...item,
+          image: await canvasBlob(image),
+          width: image.width,
+          height: image.height,
+          ocr: null,
+          preservedOcr: edited ? { text: item.ocr.text, reason: 'edit', savedAt: Date.now() } : (item.preservedOcr ?? null),
+        };
       }));
       await saveDoc({ ...doc, pages: changed }, { source: { ...original, settings } });
-    }, onSaved() { render(); toast('보정을 저장했어요.'); },
+      preservedCount = nextPreservedCount;
+    }, onSaved() {
+      render();
+      toast(preservedCount > 0
+        ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+        : '보정을 저장했어요.');
+    },
   });
 }
 
@@ -203,7 +225,7 @@ app.addEventListener('click', async (event) => {
       case 'ocr': {
         let live = doc;
         openRecognition({ doc, page, async save(updates) {
-          live = await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? { ...item, ocr: updates.get(item.id) } : item) });
+          live = await saveDoc({ ...live, pages: live.pages.map((item) => updates.has(item.id) ? applyOcrPatch(item, updates.get(item.id)) : item) });
         }, onSaved: render });
         break;
       }
