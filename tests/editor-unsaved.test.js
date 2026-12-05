@@ -92,6 +92,23 @@ async function importDocument(page, fixture, { book = false } = {}) {
   await dialog.waitFor({ state: 'hidden' });
 }
 
+async function waitForPreviewRender(page, action) {
+  const previous = await page.evaluateHandle(() => document.querySelector('.result-stage canvas'));
+  try {
+    await action();
+    await page.waitForFunction(
+      (oldCanvas) => {
+        const current = document.querySelector('.result-stage canvas');
+        return Boolean(current && current !== oldCanvas);
+      },
+      previous,
+    );
+  } finally {
+    await previous.dispose();
+  }
+  return page.locator('.result-stage canvas');
+}
+
 test('editor closes immediately when unchanged or after saving, and guards unsaved edits across close paths', { timeout: 45_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const [singleFixture, bookFixture] = await createFixtures(browser);
@@ -135,8 +152,7 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   await page.getByRole('button', { name: /single/ }).click();
   await page.getByRole('heading', { name: 'single' }).waitFor();
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
-  await dialog.getByLabel('색상').selectOption('gray');
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => dialog.getByLabel('색상').selectOption('gray'));
   await dialog.getByRole('button', { name: '보정 저장' }).click();
   await dialog.waitFor({ state: 'hidden' });
   await page.getByText('보정을 저장했어요.', { exact: true }).waitFor();
@@ -171,22 +187,19 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   const initialFilter = await filterSelect.inputValue();
   const initialLeft = await topLeftStyle();
 
-  await sideSelect.selectOption('1');
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => sideSelect.selectOption('1'));
   await cropTab.click();
   await topLeftHandle.focus();
   await page.keyboard.press('ArrowRight');
   const movedLeft = await topLeftStyle();
   assert.notEqual(movedLeft, initialLeft);
 
-  await filterSelect.selectOption('bw');
-  await dialog.locator('.result-stage canvas').waitFor();
-  await eraseButton.click();
+  await waitForPreviewRender(page, () => filterSelect.selectOption('bw'));
+  const resultCanvas = await waitForPreviewRender(page, () => eraseButton.click());
   assert.equal(await eraseButton.getAttribute('aria-pressed'), 'true');
-  const resultCanvas = dialog.locator('.result-stage canvas');
   const box = await resultCanvas.boundingBox();
   assert.ok(box);
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await waitForPreviewRender(page, () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2));
   await page.waitForFunction(() => !document.querySelector('[data-undo]').disabled);
 
   const assertUnsavedStateIntact = async () => {
@@ -240,8 +253,7 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   assert.equal(await saveButton.isVisible(), true);
   assert.equal(await dialog.locator('.inline-message').textContent(), '');
   assert.equal(await dialog.locator('.inline-message').isVisible(), false);
-  await resultTab.click();
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => resultTab.click());
 
   await dialog.getByRole('button', { name: '닫기' }).click();
   await assertPromptOpen();
@@ -252,8 +264,8 @@ test('editor closes immediately when unchanged or after saving, and guards unsav
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
   assert.equal(await filterSelect.inputValue(), initialFilter);
   assert.equal(await topLeftStyle(), initialLeft);
-  await sideSelect.selectOption('1');
-  await eraseButton.click();
+  await waitForPreviewRender(page, () => sideSelect.selectOption('1'));
+  await waitForPreviewRender(page, () => eraseButton.click());
   assert.equal(await undoButton.isDisabled(), true);
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.waitFor({ state: 'hidden' });
@@ -290,12 +302,17 @@ test('editor guards rotation, book split, straightening and keeps footer height 
   assert.ok(footerBox && saveBox && saveBox.y + saveBox.height <= 600);
   assert.ok(Math.abs(footerBox.height - expectedFooterHeight) < 0.5);
 
-  await dialog.getByRole('button', { name: '미리보기', exact: true }).click();
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
   const initialPreviewSize = await dialog.locator('.result-stage canvas').evaluate((c) => [c.width, c.height]);
 
-  await dialog.getByRole('button', { name: '오른쪽으로 회전' }).click();
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '오른쪽으로 회전' }).click());
+  await page.waitForFunction(
+    ([width, height]) => {
+      const canvas = document.querySelector('.result-stage canvas');
+      return Boolean(canvas && (canvas.width !== width || canvas.height !== height));
+    },
+    initialPreviewSize,
+  );
   const rotatedPreviewSize = await dialog.locator('.result-stage canvas').evaluate((c) => [c.width, c.height]);
   assert.notDeepEqual(rotatedPreviewSize, initialPreviewSize);
   await page.keyboard.press('Escape');
@@ -308,19 +325,17 @@ test('editor guards rotation, book split, straightening and keeps footer height 
   await dialog.waitFor({ state: 'hidden' });
 
   await page.getByRole('button', { name: '자르기 · 보정' }).click();
-  await dialog.getByRole('button', { name: '미리보기', exact: true }).click();
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
   assert.deepEqual(
     await dialog.locator('.result-stage canvas').evaluate((c) => [c.width, c.height]),
     initialPreviewSize,
   );
   const splitSlider = dialog.getByLabel('책등 위치');
   const initialSplit = await splitSlider.evaluate((el) => el.valueAsNumber);
-  await splitSlider.evaluate((el) => {
+  await waitForPreviewRender(page, () => splitSlider.evaluate((el) => {
     el.value = '40';
     el.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await dialog.locator('.result-stage canvas').waitFor();
+  }));
   await dialog.getByRole('button', { name: '닫기' }).click();
   await dialog.locator('[data-discard-confirm]').waitFor({ state: 'visible' });
   await dialog.getByRole('button', { name: '변경 버리기' }).click();
@@ -333,8 +348,7 @@ test('editor guards rotation, book split, straightening and keeps footer height 
   }, initialSplit);
   const straighten = dialog.getByLabel('책 곡면 펴기');
   const initialStraighten = await straighten.isChecked();
-  await straighten.uncheck();
-  await dialog.locator('.result-stage canvas').waitFor();
+  await waitForPreviewRender(page, () => straighten.uncheck());
   await page.goBack();
   await dialog.locator('[data-discard-confirm]').waitFor({ state: 'visible' });
   assert.equal(await page.evaluate(() => location.hash), bookHash);
