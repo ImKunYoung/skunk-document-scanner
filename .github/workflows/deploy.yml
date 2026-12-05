@@ -89,6 +89,10 @@ jobs:
             else
               gh release upload "$TAG" "$ARCHIVE"
             fi
+            if [ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" = "true" ]; then
+              echo "Release ${TAG} is a draft; publishing."
+              gh release edit "$TAG" --draft=false
+            fi
           else
             gh release create "$TAG" "$ARCHIVE" \
               --target "${{ github.sha }}" \
