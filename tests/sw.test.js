@@ -9,7 +9,7 @@ function createMockSw(source, scope) {
   const cachedResponses = new Map([
     [`${scope}index.html`, 'INDEX_HTML'],
     [`${scope}licenses/third-party-notices.txt`, 'NOTICES_TXT'],
-    [`${scope}assets/app.js`, 'APP_JS'],
+    [`${scope}scan.svg`, 'SCAN_SVG'],
   ]);
 
   const cache = {
@@ -52,36 +52,50 @@ function createMockSw(source, scope) {
   return { listeners, matched };
 }
 
-test('service worker serves precached static files on navigation instead of index.html', async () => {
+test('service worker serves app shell only for entry URLs, serves precached static files, and lets unknown paths fall through', async () => {
   const scope = 'https://example.com/app/';
   const source = await readFile(new URL('../dist/sw.js', import.meta.url), 'utf8');
   const { listeners } = createMockSw(source, scope);
   const fetchHandler = listeners.get('fetch');
   assert.ok(fetchHandler);
 
-  let noticeResponsePromise;
-  fetchHandler({
-    request: {
-      method: 'GET',
-      mode: 'navigate',
-      url: `${scope}licenses/third-party-notices.txt`,
-    },
-    respondWith(promise) {
-      noticeResponsePromise = promise;
-    },
-  });
-  assert.equal(await noticeResponsePromise, 'NOTICES_TXT');
+  const dispatch = (request) => {
+    let responsePromise = null;
+    fetchHandler({
+      request,
+      respondWith(promise) {
+        responsePromise = promise;
+      },
+    });
+    return responsePromise;
+  };
 
-  let routeResponsePromise;
-  fetchHandler({
-    request: {
-      method: 'GET',
-      mode: 'navigate',
-      url: `${scope}doc/123`,
-    },
-    respondWith(promise) {
-      routeResponsePromise = promise;
-    },
-  });
-  assert.equal(await routeResponsePromise, 'INDEX_HTML');
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: scope }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}#doc/123` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}index.html` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt` }),
+    'NOTICES_TXT',
+  );
+  assert.equal(
+    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found` }),
+    null,
+  );
+  assert.equal(
+    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}doc/123` }),
+    null,
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'no-cors', url: `${scope}scan.svg` }),
+    'SCAN_SVG',
+  );
 });

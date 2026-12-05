@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -7,11 +6,6 @@ import test from 'node:test';
 const rootDir = process.cwd();
 
 test('dist includes third-party notices for all production dependencies and links them', () => {
-  execFileSync(process.execPath, [join(rootDir, 'node_modules/vite/bin/vite.js'), 'build'], {
-    cwd: rootDir,
-    stdio: 'pipe',
-  });
-
   const noticesPath = join(rootDir, 'dist/licenses/third-party-notices.txt');
   const fontNoticePath = join(rootDir, 'dist/licenses/gowun-dodum.txt');
   const swPath = join(rootDir, 'dist/sw.js');
@@ -45,4 +39,20 @@ test('dist includes third-party notices for all production dependencies and link
     /No license or copyright notice file was included in the @tesseract\.js-data\/eng@/,
     'packages without a license file should surface the missing attribution instead of synthesizing copyright',
   );
+  assert.doesNotMatch(
+    notices,
+    /Copyright \(c\) Balearica/,
+    'should not synthesize copyright ownership from package author metadata',
+  );
+  for (const modelPkg of ['@tesseract.js-data/eng@1.0.0', '@tesseract.js-data/kor@1.0.0']) {
+    const header = `${modelPkg} (MIT)\n${'='.repeat(72)}\n`;
+    const sectionStart = notices.indexOf(header);
+    assert.notEqual(sectionStart, -1, `should include section for ${modelPkg}`);
+    const bodyStart = sectionStart + header.length;
+    const nextSection = notices.indexOf(`\n${'='.repeat(72)}\n`, bodyStart);
+    const section = notices.slice(bodyStart, nextSection === -1 ? undefined : nextSection);
+    assert.match(section, /https:\/\/github\.com\/naptha\/tessdata/, `${modelPkg} should include upstream repository attribution`);
+    assert.match(section, /Apache License, Version 2\.0/, `${modelPkg} should note upstream Apache-2.0 license`);
+    assert.match(section, /Permission is hereby granted, free of charge/, `${modelPkg} should include declared MIT license text`);
+  }
 });

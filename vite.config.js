@@ -6,6 +6,29 @@ import { defineConfig } from 'vite';
 
 const publicFiles = ['manifest.webmanifest', 'scan.svg', 'scan-192.png', 'scan-512.png'];
 
+const MIT_LICENSE_TEXT = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+
+const OCR_MODEL_ATTRIBUTION = [
+  'Upstream repository: https://github.com/naptha/tessdata (LICENSE: Apache License, Version 2.0)',
+  'Source traineddata: https://github.com/tesseract-ocr/tessdata and https://github.com/tesseract-ocr/tessdata_best (Apache-2.0)',
+].join('\n');
+
 function buildThirdPartyNotices(rootDir) {
   const lock = JSON.parse(readFileSync(join(rootDir, 'package-lock.json'), 'utf8'));
   const entries = [];
@@ -30,9 +53,18 @@ function buildThirdPartyNotices(rootDir) {
       content: readFileSync(join(dir, f), 'utf8').trim(),
     }));
     if (!texts.length) {
+      const parts = [
+        `No license or copyright notice file was included in the ${name}@${info.version} package (declared license: ${info.license || 'UNKNOWN'}).`,
+      ];
+      if (name === '@tesseract.js-data/eng' || name === '@tesseract.js-data/kor') {
+        parts.push(OCR_MODEL_ATTRIBUTION);
+      }
+      if (info.license === 'MIT') {
+        parts.push(`Declared license text (MIT):\n\n${MIT_LICENSE_TEXT}`);
+      }
       texts.push({
         file: 'NOTICE',
-        content: `No license or copyright notice file was included in the ${name}@${info.version} package (declared license: ${info.license || 'UNKNOWN'}).`,
+        content: parts.join('\n\n'),
       });
     }
     entries.push({ name, version: info.version, license: info.license || 'UNKNOWN', source, texts });

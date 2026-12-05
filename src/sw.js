@@ -22,11 +22,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
-  const url = request.url;
-  const navigation = request.mode === 'navigate' && url.startsWith(scope);
-  if (!navigation && !urls.has(url)) return;
+  const url = request.url.split('#')[0];
+  const isEntry = request.mode === 'navigate' && (url === scope || url === entry);
+  if (!isEntry && !urls.has(url)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
-    return (await cache.match(urls.has(url) ? url : entry)) ?? fetch(request);
+    return (await cache.match(isEntry ? entry : url)) ?? fetch(request);
   })());
 });
