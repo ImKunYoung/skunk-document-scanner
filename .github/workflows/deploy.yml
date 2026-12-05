@@ -58,6 +58,7 @@ jobs:
         uses: actions/deploy-pages@v5
 
   release:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     needs: deploy
     permissions:
@@ -82,7 +83,12 @@ jobs:
           ARCHIVE="skunk-document-scanner-${TAG}.zip"
           (cd dist && zip -r "../${ARCHIVE}" .)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" --clobber
+            ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            if printf '%s\n' "$ASSETS" | grep -qxF "$ARCHIVE"; then
+              echo "Asset ${ARCHIVE} already exists on release ${TAG}; skipping upload."
+            else
+              gh release upload "$TAG" "$ARCHIVE"
+            fi
           else
             gh release create "$TAG" "$ARCHIVE" \
               --target "${{ github.sha }}" \
