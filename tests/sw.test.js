@@ -83,8 +83,24 @@ test('service worker serves app shell only for entry URLs, serves precached stat
     'INDEX_HTML',
   );
   assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}?x=1` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}?x=1#doc/123` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}index.html?x=1` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
     await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt` }),
     'NOTICES_TXT',
+  );
+  assert.equal(
+    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt?x=1` }),
+    null,
   );
   assert.equal(
     dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found` }),

@@ -18,8 +18,12 @@ test('dist includes third-party notices for all production dependencies and link
   const lock = JSON.parse(readFileSync(join(rootDir, 'package-lock.json'), 'utf8'));
 
   for (const name of Object.keys(pkg.dependencies ?? {})) {
-    const lockInfo = lock.packages?.[`node_modules/${name}`];
-    assert.ok(lockInfo, `package-lock.json should contain ${name}`);
+    assert.ok(lock.packages?.[`node_modules/${name}`], `package-lock.json should contain ${name}`);
+  }
+
+  for (const [pkgPath, lockInfo] of Object.entries(lock.packages ?? {})) {
+    if (!pkgPath || lockInfo.dev) continue;
+    const name = pkgPath.replace(/^node_modules\//, '');
     assert.match(
       notices,
       new RegExp(`- ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@${lockInfo.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`),
@@ -53,6 +57,8 @@ test('dist includes third-party notices for all production dependencies and link
     const section = notices.slice(bodyStart, nextSection === -1 ? undefined : nextSection);
     assert.match(section, /https:\/\/github\.com\/naptha\/tessdata/, `${modelPkg} should include upstream repository attribution`);
     assert.match(section, /Apache License, Version 2\.0/, `${modelPkg} should note upstream Apache-2.0 license`);
+    assert.match(section, /TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION/, `${modelPkg} should include Apache-2.0 license text`);
+    assert.match(section, /http:\/\/www\.apache\.org\/licenses\//, `${modelPkg} should include Apache-2.0 license URL`);
     assert.match(section, /Permission is hereby granted, free of charge/, `${modelPkg} should include declared MIT license text`);
   }
 });
