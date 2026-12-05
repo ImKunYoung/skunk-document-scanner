@@ -21,6 +21,8 @@ export function openScanner({ importOnly, append, onFinish }) {
   let busy = false;
   let timer;
   let observer;
+  let detachStreamListeners;
+  let activeTracks = [];
   let lastFrame;
   let lastCapture;
   let stableFrames = 0;
@@ -57,10 +59,7 @@ export function openScanner({ importOnly, append, onFinish }) {
       </div>
     </div>`, () => {
     ended = true;
-    clearTimeout(timer);
-    observer?.disconnect();
-    stream?.getTracks().forEach((track) => track.stop());
-    if (video) video.srcObject = null;
+    teardownCamera({ stopTracks: true });
     onFinish(saved);
   });
 
@@ -68,7 +67,9 @@ export function openScanner({ importOnly, append, onFinish }) {
   const polygon = dialog.querySelector('polygon');
   const outline = dialog.querySelector('.camera-outline');
   const stage = dialog.querySelector('.camera-stage');
+  const startOverlay = dialog.querySelector('.camera-start');
   const startButton = dialog.querySelector('[data-start]');
+  const startHint = startOverlay?.querySelector('small');
   const files = dialog.querySelector('#scan-files');
   const capture = dialog.querySelector('[data-capture]');
   const drop = dialog.querySelector('.drop-zone');
@@ -82,11 +83,55 @@ export function openScanner({ importOnly, append, onFinish }) {
     done.textContent = `완료 · ${saved}장`;
   };
 
+  function hasLiveVideo(media = stream) {
+    const tracks = media?.getVideoTracks?.() ?? [];
+    return tracks.length > 0 && tracks.some((track) => track.readyState === 'live');
+  }
+
+  function teardownCamera({ stopTracks = true } = {}) {
+    clearTimeout(timer);
+    timer = undefined;
+    observer?.disconnect();
+    observer = undefined;
+    detachStreamListeners?.();
+    detachStreamListeners = undefined;
+    const tracks = new Set([
+      ...(stream?.getTracks?.() ?? stream?.getVideoTracks?.() ?? []),
+      ...activeTracks,
+    ]);
+    activeTracks = [];
+    if (stopTracks) for (const track of tracks) track.stop?.();
+    stream = undefined;
+    if (video) {
+      video.srcObject = null;
+      video.hidden = true;
+    }
+    if (outline) outline.hidden = true;
+    lastFrame = null;
+    stableFrames = 0;
+    if (auto) auto.checked = false;
+    if (shutter) shutter.disabled = true;
+  }
+
+  function handleCameraEnded() {
+    if (ended || !stream) return;
+    const shutterFocused = document.activeElement === shutter;
+    teardownCamera({ stopTracks: true });
+    if (startOverlay) startOverlay.hidden = false;
+    if (startButton) {
+      startButton.textContent = '카메라 다시 켜기';
+      startButton.disabled = busy || starting;
+    }
+    if (startHint) startHint.textContent = '다시 연결하거나 아래에서 사진을 가져올 수 있어요.';
+    say('카메라 연결이 끊어졌어요. 카메라를 다시 켜거나 사진을 가져오세요.');
+    if (shutterFocused && startButton && !startButton.disabled) startButton.focus();
+  }
+
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
     for (const input of dialog.querySelectorAll('input, [data-file], [data-done]')) input.disabled = value;
-    if (shutter) shutter.disabled = value || !stream;
+    if (shutter) shutter.disabled = value || !hasLiveVideo();
     if (startButton) startButton.disabled = value || starting;
   }
 
@@ -98,7 +143,12 @@ export function openScanner({ importOnly, append, onFinish }) {
   }
 
   async function shoot(frame) {
-    if (busy || !stream || video.readyState < 2) return;
+    if (ended) return;
+    if (!hasLiveVideo()) {
+      handleCameraEnded();
+      return;
+    }
+    if (busy || video.readyState < 2) return;
     lock(true);
     say('스캔을 보정하는 중…');
     try {
@@ -108,9 +158,9 @@ export function openScanner({ importOnly, append, onFinish }) {
       noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
       lastCapture = observation;
       stableFrames = 0;
-      say('저장했어요. 다음 장을 촬영하거나 완료를 누르세요.');
+      say(hasLiveVideo() ? '저장했어요. 다음 장을 촬영하거나 완료를 누르세요.' : '저장했어요. 카메라를 다시 켜거나 사진을 가져오세요.');
     } catch (error) {
-      auto.checked = false;
+      if (auto) auto.checked = false;
       say(message(error, '촬영한 사진을 저장하지 못했어요.'));
     } finally {
       lock(false);
@@ -118,7 +168,11 @@ export function openScanner({ importOnly, append, onFinish }) {
   }
 
   function tick() {
-    if (ended || !stream) return;
+    if (ended) return;
+    if (!hasLiveVideo()) {
+      handleCameraEnded();
+      return;
+    }
     if (!busy && video.readyState >= 2) {
       const frame = detectDocument(video, mode);
       outline.toggleAttribute('hidden', !frame);
@@ -126,7 +180,7 @@ export function openScanner({ importOnly, append, onFinish }) {
         polygon.setAttribute('points', frame.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
         const motion = lastFrame && sceneDifference(lastFrame, frame);
         stableFrames = motion && motion.drift < 0.022 && motion.light < 5 ? stableFrames + 1 : 0;
-        if (auto.checked) {
+        if (auto?.checked) {
           const change = lastCapture && sceneDifference(lastCapture, frame);
           const changed = !change || change.drift > 0.052 || change.light > 5;
           if (changed && stableFrames >= 4) void shoot(frame);
@@ -134,46 +188,70 @@ export function openScanner({ importOnly, append, onFinish }) {
         }
       } else {
         stableFrames = 0;
-        if (auto.checked) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
+        if (auto?.checked) say('종이 테두리가 보이도록 카메라를 움직여 주세요.');
       }
       lastFrame = frame;
     }
-    timer = setTimeout(tick, 190);
+    if (!ended && hasLiveVideo()) timer = setTimeout(tick, 190);
   }
 
   async function startCamera() {
-    if (starting || stream) return;
+    if (ended || starting || hasLiveVideo()) return;
+    if (stream) teardownCamera({ stopTracks: true });
     starting = true;
-    startButton.disabled = true;
+    if (startButton) startButton.disabled = true;
     say('카메라를 여는 중…');
+    let media;
     try {
-      const media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
+      media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
       if (ended) {
-        media.getTracks().forEach((track) => track.stop());
+        (media.getTracks?.() ?? media.getVideoTracks?.() ?? []).forEach((track) => track.stop?.());
         return;
       }
+      const tracks = media.getVideoTracks?.() ?? [];
+      activeTracks = media.getTracks?.() ?? tracks;
+      const onTrackEnded = () => {
+        if (stream === media && !hasLiveVideo(media)) handleCameraEnded();
+      };
+      const onRemoveTrack = () => {
+        if (stream === media && !hasLiveVideo(media)) handleCameraEnded();
+      };
+      for (const track of tracks) track.addEventListener?.('ended', onTrackEnded);
+      media.addEventListener?.('removetrack', onRemoveTrack);
+      detachStreamListeners = () => {
+        for (const track of tracks) track.removeEventListener?.('ended', onTrackEnded);
+        media.removeEventListener?.('removetrack', onRemoveTrack);
+      };
       stream = media;
       video.srcObject = media;
       await video.play();
-      if (ended) return;
+      if (ended) {
+        teardownCamera({ stopTracks: true });
+        return;
+      }
+      if (!hasLiveVideo(media)) {
+        handleCameraEnded();
+        return;
+      }
       video.hidden = false;
-      dialog.querySelector('.camera-start').hidden = true;
-      shutter.disabled = busy;
+      if (startOverlay) startOverlay.hidden = true;
+      if (shutter) shutter.disabled = busy;
       observer = new ResizeObserver(fitOverlay);
       observer.observe(stage);
       fitOverlay();
       tick();
       say('촬영 버튼을 누르거나 자동 촬영을 켜세요.');
     } catch (error) {
+      teardownCamera({ stopTracks: true });
+      (media?.getTracks?.() ?? media?.getVideoTracks?.() ?? []).forEach((track) => track.stop?.());
       if (ended) return;
-      stream?.getTracks().forEach((track) => track.stop());
-      stream = undefined;
-      video.srcObject = null;
-      const denied = error.name === 'NotAllowedError' || error.name === 'SecurityError';
+      if (startOverlay) startOverlay.hidden = false;
+      const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError';
       say(denied ? '카메라 권한이 거부됐어요. 브라우저 설정에서 허용하거나 사진을 가져오세요.' : '카메라를 열 수 없어요. 다른 앱에서 사용 중인지 확인하거나 사진을 가져오세요.');
     } finally {
       starting = false;
-      startButton.disabled = busy;
+      if (startButton) startButton.disabled = busy;
+      if (shutter) shutter.disabled = busy || !hasLiveVideo();
     }
   }
 
@@ -206,11 +284,12 @@ export function openScanner({ importOnly, append, onFinish }) {
       stableFrames = 0;
       const center = dialog.querySelector('.camera-guides b');
       if (center) center.hidden = mode !== 'book';
-      if (!stream) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
+      if (!hasLiveVideo()) say(mode === 'book' ? '펼친 책을 찍으면 왼쪽, 오른쪽 순으로 두 장을 저장해요.' : '종이 한 장을 스캔합니다.');
     }
     if (event.target === auto) {
       stableFrames = 0;
-      say(auto.checked ? '종이 테두리가 보이도록 카메라를 맞춰 주세요.' : '자동 촬영을 껐어요. 촬영 버튼으로 스캔하세요.');
+      if (hasLiveVideo()) say(auto.checked ? '종이 테두리가 보이도록 카메라를 맞춰 주세요.' : '자동 촬영을 껐어요. 촬영 버튼으로 스캔하세요.');
+      else say(auto.checked ? '카메라가 연결되면 자동으로 촬영합니다.' : '자동 촬영을 껐어요.');
     }
   });
   startButton?.addEventListener('click', liveCamera ? startCamera : () => capture.click());
