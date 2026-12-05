@@ -1,7 +1,7 @@
 import { dialogHeader, escape, icon, message, openDialog, setBusy } from './ui.js';
 
 export function isEditedOcr(ocr) {
-  return Boolean(ocr?.text?.trim()) && (ocr.edited === true || (ocr.edited === undefined && (!Array.isArray(ocr.lines) || ocr.lines.length === 0)));
+  return ocr?.edited === true || (ocr?.edited === undefined && Boolean(ocr?.text?.trim()) && (!Array.isArray(ocr.lines) || ocr.lines.length === 0));
 }
 
 export function applyOcrPatch(item, update) {
@@ -82,6 +82,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
     saveButton.disabled = busy || !dirty;
     discard.hidden = !dirty;
     copy.disabled = busy || !textarea.value.trim();
+    restoreButton.disabled = busy || dirty;
   }
 
   function clearConfirm() {
@@ -91,17 +92,16 @@ export function openRecognition({ doc, page, save, onSaved }) {
 
   function syncPreservedPanel() {
     const preserved = livePage.preservedOcr;
-    const savedText = preserved?.text?.trim() ? preserved.text : '';
-    preservedPanel.hidden = !savedText;
-    if (!savedText) {
+    preservedPanel.hidden = !preserved;
+    if (!preserved) {
       preservedNote.textContent = '';
       preservedText.textContent = '';
       return;
     }
-    preservedNote.textContent = preserved.reason === 'edit'
-      ? '이미지 보정 전에 저장한 교정본입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.'
-      : '다시 인식하기 전에 저장한 교정본입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.';
-    preservedText.textContent = savedText;
+    const action = preserved.reason === 'edit' ? '이미지를 보정하기'
+      : preserved.reason === 'restore' ? '다른 교정본을 복구하기' : '다시 인식하기';
+    preservedNote.textContent = `${action} 전에 저장한 교정본입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.`;
+    preservedText.textContent = preserved.text || '텍스트를 비운 교정본입니다.';
   }
 
   function targetPages() {
@@ -115,10 +115,10 @@ export function openRecognition({ doc, page, save, onSaved }) {
     replaceEditedButton.textContent = hasMixedTargets ? '교정본도 교체' : '교체하고 다시 인식';
     replaceEditedButton.className = hasMixedTargets ? 'button secondary' : 'button primary';
     confirmMessage.textContent = hasMixedTargets
-      ? `저장한 교정 텍스트가 있는 페이지가 ${editedCount}장 있어요. 교정본을 유지한 채 나머지 ${uneditedCount}장만 인식할까요?`
+      ? `저장한 교정본이 있는 페이지가 ${editedCount}장 있어요. 교정본을 유지한 채 나머지 ${uneditedCount}장만 인식할까요?`
       : scope === 'all'
-        ? `선택한 ${editedCount}장에 모두 저장한 교정 텍스트가 있어요. 다시 인식하면 새 결과로 바뀌며 이전 교정본은 아래에 따로 보관됩니다.`
-        : '현재 페이지에 저장한 교정 텍스트가 있어요. 다시 인식하면 새 결과로 바뀌며 이전 교정본은 아래에 따로 보관됩니다.';
+        ? `선택한 ${editedCount}장에 모두 저장한 교정본이 있어요. 다시 인식하면 새 결과로 바뀌며 이전 교정본은 따로 보관됩니다.`
+        : '현재 페이지에 저장한 교정본이 있어요. 다시 인식하면 새 결과로 바뀌며 이전 교정본은 아래에 따로 보관됩니다.';
     confirmPanel.hidden = false;
     (hasMixedTargets ? skipEditedButton : replaceEditedButton).focus();
   }
@@ -188,7 +188,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
           ? `교정본 ${skippedCount}장을 제외하고 문자 인식을 완료했어요.`
           : `교정본 ${skippedCount}장을 유지했어요. 나머지 페이지에서 읽을 수 있는 글자가 없어요.`;
       } else if (replacedEditedCount > 0) {
-        status.textContent = '문자 인식을 완료했어요. 이전 교정 텍스트는 아래에서 다시 복구할 수 있어요.';
+        status.textContent = '문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.';
       } else {
         status.textContent = anyRecognized
           ? '문자 인식을 완료했어요.'
@@ -255,7 +255,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
     const next = textarea.value.trim();
     sync(true);
     try {
-      await applySave(new Map([[page.id, { ocr: next ? { text: next, lines: [], edited: true } : null, preservedOcr: null }]]));
+      await applySave(new Map([[page.id, { ocr: { text: next, lines: [], edited: true } }]]));
       text = next;
       textarea.value = text;
       clearConfirm();
@@ -269,10 +269,14 @@ export function openRecognition({ doc, page, save, onSaved }) {
   });
   restoreButton.addEventListener('click', async () => {
     const preserved = livePage.preservedOcr;
-    if (!preserved?.text?.trim() || dialog.hasAttribute('aria-busy')) return;
+    if (!preserved || hasDraft() || dialog.hasAttribute('aria-busy')) return;
     sync(true);
     try {
-      await applySave(new Map([[page.id, { ocr: { text: preserved.text, lines: [], edited: true }, preservedOcr: null }]]));
+      const current = livePage.ocr;
+      await applySave(new Map([[page.id, {
+        ocr: { text: preserved.text, lines: [], edited: true },
+        preservedOcr: isEditedOcr(current) ? { text: current.text, reason: 'restore', savedAt: Date.now() } : null,
+      }]]));
       textarea.value = preserved.text;
       text = textarea.value.trim();
       clearConfirm();

@@ -10,7 +10,8 @@ import { applyOcrPatch, isEditedOcr } from '../src/actions.js';
 
 test('isEditedOcr and applyOcrPatch distinguish legacy/new edited OCR from automatic OCR', () => {
   assert.equal(isEditedOcr(null), false);
-  assert.equal(isEditedOcr({ text: '   ', lines: [], edited: true }), false);
+  assert.equal(isEditedOcr({ text: '', lines: [], edited: true }), true);
+  assert.equal(isEditedOcr({ text: '', lines: [] }), false);
   assert.equal(isEditedOcr({ text: '자동', lines: [], edited: false }), false);
   assert.equal(isEditedOcr({ text: '자동', lines: [{ text: '자동' }], edited: false }), false);
   assert.equal(isEditedOcr({ text: '이전 자동', lines: [{ text: '이전 자동' }] }), false);
@@ -280,6 +281,80 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     assert.deepEqual(errors, []);
   });
 
+  await t.test('a saved empty correction survives reload, requires replacement consent, and can be restored', async (sub) => {
+    const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
+    await importPhotos(page, fixtures.first);
+    const openOcr = page.getByRole('button', { name: '문자 인식', exact: true });
+    await openOcr.click();
+    const dialog = page.getByRole('dialog');
+    const text = dialog.getByLabel('현재 페이지 텍스트');
+    const start = dialog.getByRole('button', { name: '문자 인식 시작' });
+    const save = dialog.getByRole('button', { name: '텍스트 저장' });
+    const close = dialog.getByRole('button', { name: '닫기' });
+    const confirm = dialog.locator('[data-overwrite-confirm]');
+    const preserved = dialog.locator('[data-preserved-panel]');
+    const restore = dialog.getByRole('button', { name: '교정본 복구' });
+
+    await dialog.getByLabel('언어').selectOption('eng');
+    await start.click();
+    await dialog.getByText('문자 인식을 완료했어요.', { exact: true }).waitFor({ timeout: 15_000 });
+    assert.match(await text.inputValue(), /ARCHIVE COPY/i);
+    await text.fill('');
+    await save.click();
+    await dialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await close.click();
+    await page.reload();
+
+    await openOcr.click();
+    assert.equal(await text.inputValue(), '');
+    await dialog.getByLabel('언어').selectOption('eng');
+    await start.click();
+    await confirm.waitFor();
+    await confirm.getByRole('button', { name: '취소', exact: true }).click();
+    assert.equal(await text.inputValue(), '');
+    await start.click();
+    await confirm.getByRole('button', { name: '교체하고 다시 인식' }).click();
+    await preserved.getByText('텍스트를 비운 교정본입니다.').waitFor({ timeout: 15_000 });
+    assert.match(await text.inputValue(), /ARCHIVE COPY/i);
+    await close.click();
+    await page.reload();
+
+    await openOcr.click();
+    await preserved.getByText('텍스트를 비운 교정본입니다.').waitFor();
+    await text.fill('새 교정본');
+    assert.equal(await restore.isDisabled(), true);
+    await save.click();
+    await dialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await restore.click();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
+    assert.equal(await text.inputValue(), '');
+    assert.equal(await preserved.locator('[data-preserved-text]').textContent(), '새 교정본');
+    await close.click();
+    await openOcr.click();
+    await start.click();
+    await confirm.waitFor();
+    await confirm.getByRole('button', { name: '취소', exact: true }).click();
+    await close.click();
+
+    await page.getByRole('button', { name: '자르기 · 보정' }).click();
+    await dialog.locator('[data-corner="0"]').focus();
+    await page.keyboard.press('ArrowRight');
+    await dialog.getByRole('button', { name: '보정 저장' }).click();
+    await page.getByText('보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.').waitFor();
+    await openOcr.click();
+    await preserved.getByText('텍스트를 비운 교정본입니다.').waitFor();
+    await restore.click();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
+    assert.equal(await text.inputValue(), '');
+    assert.equal(await preserved.isVisible(), false);
+    await close.click();
+
+    await page.getByRole('button', { name: '내보내기' }).click();
+    assert.equal(await dialog.getByRole('button', { name: /텍스트 파일/ }).isDisabled(), true);
+    assert.deepEqual(externalRequests, []);
+    assert.deepEqual(errors, []);
+  });
+
   await t.test('scope all offers skip vs replace and allows restoring superseded edited OCR after reload', async (sub) => {
     const { page, errors, externalRequests } = await openScenarioPage(browser, origin, sub);
     await importPhotos(page, [fixtures.first, fixtures.second]);
@@ -319,7 +394,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
     await confirmPanel.waitFor();
     await dialog.locator('[data-ocr-replace-edited]').click();
-    await dialog.getByText('문자 인식을 완료했어요. 이전 교정 텍스트는 아래에서 다시 복구할 수 있어요.', { exact: true }).waitFor({ timeout: 15_000 });
+    await dialog.getByText('문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.', { exact: true }).waitFor({ timeout: 15_000 });
     assert.match(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), /ARCHIVE COPY/i);
     const preservedPanel = dialog.locator('[data-preserved-panel]');
     await preservedPanel.waitFor();
