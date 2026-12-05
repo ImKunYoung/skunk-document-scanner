@@ -1,0 +1,54 @@
+name: 기능 제안 / 개선
+description: 새로운 기능, 성능 개선, 접근성 또는 사용성 향상을 제안합니다.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈 작성 전 [`CONTRIBUTING.md`](../../blob/master/CONTRIBUTING.md)의 이슈 작성 규칙을 확인해 주세요.
+        접근성 관련 제안이라면 생성 후 `accessibility` 라벨을 함께 지정해 주세요.
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 우선순위
+      options:
+        - P1 (핵심 기능 보완)
+        - P2 (주요 사용성 · 성능 · 호환성 개선)
+        - P3 (편의성 · 접근성 · 부가 개선)
+    validations:
+      required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 영향과 원인 (배경 및 목적)
+      description: 현재 한계나 불편이 무엇이며, 이 변경으로 어떤 가치를 얻는지 설명해 주세요.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 제안 내용 및 근거
+      description: 기대하는 동작, 관련 코드/커밋 링크, 고려해야 할 제약(오프라인·서브경로·보관함 호환성 등)을 적어 주세요.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: 완료 조건
+      description: 검증 가능한 완료 기준과 유지해야 할 기존 동작을 체크리스트로 작성해 주세요.
+      value: |
+        - [ ] 제안된 동작이 정상적으로 작동한다.
+        - [ ] 기존 기능 및 보관함 호환성을 유지한다.
+        - [ ] 관련 테스트를 추가하고 `npm run build` 및 `npm test`가 통과한다.
+    validations:
+      required: true
+
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: 범위 외 항목 (선택)
+      description: 별도 이슈로 분리할 관련 작업이 있다면 이슈 번호나 내용을 적어 주세요.

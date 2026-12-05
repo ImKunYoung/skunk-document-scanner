@@ -315,17 +315,28 @@ export default defineConfig({
         const thirdPartyNotices = buildThirdPartyNotices(fileURLToPath(new URL('.', import.meta.url)));
         this.emitFile({ type: 'asset', fileName: 'licenses/third-party-notices.txt', source: thirdPartyNotices });
         const names = Object.keys(bundle).sort();
-        const files = [...new Set(['index.html', ...publicFiles, 'licenses/gowun-dodum.txt', 'licenses/third-party-notices.txt', ...names])];
+        const generatedAssets = {
+          'licenses/gowun-dodum.txt': fontNotice,
+          'licenses/third-party-notices.txt': thirdPartyNotices,
+        };
+        const files = [...new Set(['index.html', ...publicFiles, ...Object.keys(generatedAssets), ...names])];
+        const hashes = {};
+        for (const file of files) {
+          if (file.startsWith('assets/')) continue;
+          const entry = bundle[file];
+          const data = entry
+            ? (entry.type === 'asset' ? entry.source : entry.code)
+            : (generatedAssets[file] ?? readFileSync(new URL(`./public/${file}`, import.meta.url)));
+          hashes[file] = createHash('sha256').update(data).digest('hex');
+        }
         const revision = createHash('sha256');
         const worker = readFileSync(new URL('./src/sw.js', import.meta.url), 'utf8');
         revision.update(worker).update(fontNotice).update(thirdPartyNotices).update(names.join('\0'));
-        for (const name of publicFiles) revision.update(readFileSync(new URL(`./public/${name}`, import.meta.url)));
-        const html = bundle['index.html'];
-        if (html?.type === 'asset') revision.update(html.source);
+        for (const file of files) if (hashes[file]) revision.update(hashes[file]);
         this.emitFile({
           type: 'asset',
           fileName: 'sw.js',
-          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\n${worker}`,
+          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
         });
       },
     },
