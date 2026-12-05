@@ -4,12 +4,14 @@ import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 const fraction = (value) => Math.max(0, Math.min(1, value));
+const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 
 export async function openEditor({ source, side, sides, save, onSaved }) {
   const pixels = await decodeImage(source.blob);
   const settings = structuredClone(source.settings);
   settings.erasures ??= [];
   const initial = JSON.stringify(settings);
+  const hasChanges = () => JSON.stringify(settings) !== initial;
   const book = settings.mode === 'book';
   let activeSide = side;
   let tab = 'crop';
@@ -17,6 +19,9 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   let frame;
   let changed = false;
   let working = false;
+  let confirmingDiscard = false;
+  let focusBeforeDiscard = null;
+  let warningBeforeDiscard = '';
   let autoSplit;
 
   const dialog = openDialog('editor-dialog', `
@@ -58,7 +63,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         </div>
       </div>
     </div>
-    <footer class="dialog-footer"><p class="inline-message" role="status"></p><button type="button" class="button primary" data-save>보정 저장</button></footer>`, () => {
+    <footer class="dialog-footer"><p class="inline-message" role="status"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`, () => {
     cancelAnimationFrame(frame);
     pixels.close?.();
     if (changed) onSaved();
@@ -72,6 +77,9 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   const result = dialog.querySelector('.result-stage');
   const crop = dialog.querySelector('.crop-stage');
   const warning = dialog.querySelector('.inline-message');
+  const discardConfirm = dialog.querySelector('[data-discard-confirm]');
+  const keepEditingButton = dialog.querySelector('[data-keep-editing]');
+  const discardChangesButton = dialog.querySelector('[data-discard-changes]');
   const saveButton = dialog.querySelector('[data-save]');
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
@@ -80,6 +88,25 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   const automaticSplit = () => autoSplit ??= detectGutter(pixels, settings.corners);
   const renderEditedPages = (maxSide) => renderPages(pixels,
     book && settings.split == null ? { ...settings, split: automaticSplit() } : settings, maxSide);
+
+  function setDiscardPrompt(open) {
+    if (open && !confirmingDiscard) {
+      focusBeforeDiscard = dialog.contains(document.activeElement) && !discardConfirm.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+      warningBeforeDiscard = warning.textContent;
+    }
+    confirmingDiscard = open;
+    discardConfirm.hidden = !open;
+    saveButton.hidden = open;
+    if (open) {
+      warning.textContent = DISCARD_WARNING;
+      keepEditingButton.focus();
+    } else {
+      if (warning.textContent === DISCARD_WARNING) warning.textContent = warningBeforeDiscard;
+      warningBeforeDiscard = '';
+    }
+  }
 
   function drawOutline() {
     polygon.setAttribute('points', settings.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
@@ -90,6 +117,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   }
 
   function refresh() {
+    if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
     drawOutline();
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
@@ -101,10 +129,13 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
           const previews = renderEditedPages(650);
           result.replaceChildren(previews[activeSide]);
         }
-        warning.textContent = '';
+        if (confirmingDiscard) warningBeforeDiscard = '';
+        else warning.textContent = '';
         saveButton.disabled = false;
       } catch (error) {
-        warning.textContent = message(error, '모서리를 서로 교차하지 않게 맞춰 주세요.');
+        const failure = message(error, '모서리를 서로 교차하지 않게 맞춰 주세요.');
+        if (confirmingDiscard) warningBeforeDiscard = failure;
+        else warning.textContent = failure;
         result.replaceChildren();
         saveButton.disabled = true;
       }
@@ -169,7 +200,10 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         settings.corners = outline.corners;
         autoSplit = undefined;
         showTab('crop');
-      } else warning.textContent = '테두리를 찾지 못했어요. 모서리를 직접 맞춰 주세요.';
+      } else {
+        if (confirmingDiscard) setDiscardPrompt(false);
+        warning.textContent = '테두리를 찾지 못했어요. 모서리를 직접 맞춰 주세요.';
+      }
     } else if (button.hasAttribute('data-full')) {
       settings.corners = fullCorners();
       autoSplit = undefined;
@@ -180,6 +214,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         settings.split = null;
         showTab('result');
       } catch (error) {
+        if (confirmingDiscard) setDiscardPrompt(false);
         warning.textContent = message(error, '먼저 테두리 네 점을 맞춰 주세요.');
       }
     } else if (button.hasAttribute('data-erase')) {
@@ -189,6 +224,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
       result.classList.toggle('erasing', erase);
       dialog.querySelector('[data-result-hint]').textContent = erase ? '미리보기에서 지울 곳을 누르세요.' : '저장 전 스캔 결과를 확인하세요.';
       if (erase) showTab('result');
+      else if (confirmingDiscard) setDiscardPrompt(false);
     } else if (button === undo) {
       const index = settings.erasures.findLastIndex((item) => item.side === activeSide);
       if (index !== -1) settings.erasures.splice(index, 1);
@@ -207,12 +243,34 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     settings.split = splitInput.valueAsNumber / 100;
     showTab('result');
   });
+  dialog.addEventListener('cancel', (event) => {
+    if (event.defaultPrevented || working || !hasChanges()) return;
+    event.preventDefault();
+    setDiscardPrompt(true);
+  });
+  keepEditingButton.addEventListener('click', () => {
+    if (working) return;
+    setDiscardPrompt(false);
+    const fallback = saveButton.disabled ? dialog.querySelector('[data-close]') : saveButton;
+    const target = focusBeforeDiscard?.isConnected && !focusBeforeDiscard.disabled && !focusBeforeDiscard.closest('[hidden]')
+      ? focusBeforeDiscard
+      : fallback;
+    focusBeforeDiscard = null;
+    target?.focus();
+  });
+  discardChangesButton.addEventListener('click', () => {
+    if (working) return;
+    confirmingDiscard = false;
+    dialog.close();
+  });
   saveButton.addEventListener('click', async () => {
-    if (JSON.stringify(settings) === initial) { dialog.close(); return; }
+    if (!hasChanges()) { dialog.close(); return; }
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
     saveButton.disabled = true;
+    keepEditingButton.disabled = true;
+    discardChangesButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
       const renders = renderEditedPages();
@@ -226,6 +284,8 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
       controls.inert = false;
       setBusy(dialog, false);
       saveButton.disabled = false;
+      keepEditingButton.disabled = false;
+      discardChangesButton.disabled = false;
     }
   });
   refresh();
