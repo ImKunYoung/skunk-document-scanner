@@ -352,34 +352,57 @@ function cropGeometry(source, corners) {
     if (cross(corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4]) <= 1e-7) throw new Error(CROP_ERROR);
   }
   if (polygonArea(corners) < 0.0004) throw new Error(CROP_ERROR);
-  const [a, b, c, d] = corners;
   const scaled = corners.map(({ x, y }) => ({ x: x * sourceWidth, y: y * sourceHeight }));
   const width = (distance(scaled[0], scaled[1]) + distance(scaled[2], scaled[3])) * 0.5;
   const height = (distance(scaled[0], scaled[3]) + distance(scaled[1], scaled[2])) * 0.5;
   if (Math.min(width, height) < 8 || scaled.some((point, i) => distance(point, scaled[(i + 1) % 4]) < 3)) throw new Error(CROP_ERROR);
 
-  // Square-to-quad homography, with coordinates normalized to image edges.
-  const dx1 = b.x - c.x;
-  const dx2 = d.x - c.x;
-  const dx3 = a.x - b.x + c.x - d.x;
-  const dy1 = b.y - c.y;
-  const dy2 = d.y - c.y;
-  const dy3 = a.y - b.y + c.y - d.y;
+  const xs = scaled.map((point) => point.x);
+  const ys = scaled.map((point) => point.y);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const roiX = clamp(Math.floor(minX) - 1, 0, sourceWidth - 1);
+  const roiY = clamp(Math.floor(minY) - 1, 0, sourceHeight - 1);
+  const roiRight = clamp(Math.ceil(maxX) + 1, roiX + 1, sourceWidth);
+  const roiBottom = clamp(Math.ceil(maxY) + 1, roiY + 1, sourceHeight);
+  const roiWidth = roiRight - roiX;
+  const roiHeight = roiBottom - roiY;
+  const fullFrame = roiX === 0 && roiY === 0 && roiWidth === sourceWidth && roiHeight === sourceHeight;
+  const local = fullFrame
+    ? corners
+    : scaled.map(({ x, y }) => ({ x: (x - roiX) / roiWidth, y: (y - roiY) / roiHeight }));
+  const [la, lb, lc, ld] = local;
+
+  const dx1 = lb.x - lc.x;
+  const dx2 = ld.x - lc.x;
+  const dx3 = la.x - lb.x + lc.x - ld.x;
+  const dy1 = lb.y - lc.y;
+  const dy2 = ld.y - lc.y;
+  const dy3 = la.y - lb.y + lc.y - ld.y;
   const det = dx1 * dy2 - dx2 * dy1;
   const g = (dx3 * dy2 - dx2 * dy3) / det;
   const h = (dx1 * dy3 - dx3 * dy1) / det;
   if (!Number.isFinite(g) || !Number.isFinite(h) || Math.min(1 + g, 1 + h, 1 + g + h) < 1e-5) throw new Error(CROP_ERROR);
   return {
     width, height, sourceWidth, sourceHeight,
-    matrix: [b.x - a.x + g * b.x, d.x - a.x + h * d.x, a.x,
-      b.y - a.y + g * b.y, d.y - a.y + h * d.y, a.y, g, h],
+    roi: { x: roiX, y: roiY, width: roiWidth, height: roiHeight },
+    matrix: [lb.x - la.x + g * lb.x, ld.x - la.x + h * ld.x, la.x,
+      lb.y - la.y + g * lb.y, ld.y - la.y + h * ld.y, la.y, g, h],
   };
 }
 
 function readSource(source, geometry, maxSide) {
-  const [width, height] = fit(geometry.sourceWidth, geometry.sourceHeight, maxSide, MAX_PIXELS);
+  const { roi } = geometry;
+  const [width, height] = fit(roi.width, roi.height, maxSide, MAX_PIXELS);
   const canvas = makeCanvas(width, height);
-  const pixels = drawSource(source, canvas, true).getImageData(0, 0, width, height);
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  ctx.fillStyle = WHITE;
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, roi.x, roi.y, roi.width, roi.height, 0, 0, width, height);
+  const pixels = ctx.getImageData(0, 0, width, height);
   canvas.width = 0;
   return pixels;
 }
