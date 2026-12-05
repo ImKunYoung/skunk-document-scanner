@@ -1,10 +1,125 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 const swSource = readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8');
+
+function createMockSw(source, scope) {
+  const listeners = new Map();
+  const matched = [];
+  const cachedResponses = new Map([
+    [`${scope}index.html`, 'INDEX_HTML'],
+    [`${scope}licenses/third-party-notices.txt`, 'NOTICES_TXT'],
+    [`${scope}scan.svg`, 'SCAN_SVG'],
+  ]);
+
+  const cache = {
+    async match(key) {
+      matched.push(key);
+      return cachedResponses.get(key) ?? null;
+    },
+    async addAll() {},
+  };
+
+  const selfObj = {
+    registration: { scope },
+    clients: { async claim() {} },
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+  };
+
+  const context = {
+    self: selfObj,
+    URL,
+    Request,
+    Set,
+    Map,
+    Promise,
+    caches: {
+      async open() {
+        return cache;
+      },
+      async keys() {
+        return [];
+      },
+      async delete() {
+        return true;
+      },
+    },
+    fetch: async () => 'NETWORK_FALLBACK',
+  };
+
+  vm.runInNewContext(source, context);
+  return { listeners, matched };
+}
+
+test('service worker serves app shell only for entry URLs, serves precached static files, and lets unknown paths fall through', async () => {
+  const scope = 'https://example.com/app/';
+  const source = await readFile(new URL('../dist/sw.js', import.meta.url), 'utf8');
+  const { listeners } = createMockSw(source, scope);
+  const fetchHandler = listeners.get('fetch');
+  assert.ok(fetchHandler);
+
+  const dispatch = (request) => {
+    let responsePromise = null;
+    fetchHandler({
+      request,
+      respondWith(promise) {
+        responsePromise = promise;
+      },
+    });
+    return responsePromise;
+  };
+
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: scope }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}#doc/123` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}index.html` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}?x=1` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}?x=1#doc/123` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}index.html?x=1` }),
+    'INDEX_HTML',
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt` }),
+    'NOTICES_TXT',
+  );
+  assert.equal(
+    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt?x=1` }),
+    null,
+  );
+  assert.equal(
+    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found` }),
+    null,
+  );
+  assert.equal(
+    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}doc/123` }),
+    null,
+  );
+  assert.equal(
+    await dispatch({ method: 'GET', mode: 'no-cors', url: `${scope}scan.svg` }),
+    'SCAN_SVG',
+  );
+});
 
 function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
@@ -87,7 +202,6 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
   const releaseB = createRelease('B', '<html><script src="assets/index-B.js"></script></html>', 'console.log("B")');
   const store = new Map();
 
-  // 1. Install and activate Release A normally
   const envA = createSwEnv(releaseA, async (req) => {
     const path = new URL(req.url).pathname.replace('/app/', '');
     return makeResponse(releaseA.contents[path]);
@@ -99,7 +213,6 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
   assert.equal(store.has(cacheKeyA), true);
   assert.equal(store.get(cacheKeyA).size, 2);
 
-  // 2. Attempt to install Release B, but server returns Release A's index.html (mixed release)
   const envBMixed = createSwEnv(releaseB, async (req) => {
     const path = new URL(req.url).pathname.replace('/app/', '');
     if (path === 'index.html') return makeResponse(releaseA.contents['index.html']);
@@ -112,7 +225,6 @@ test('sw install rejects mixed release HTML and preserves existing cache', async
   assert.equal(store.has(cacheKeyB), false, 'partial cache for failed install must be deleted');
   assert.equal(store.has(cacheKeyA), true, 'existing release A cache must be preserved');
 
-  // 3. Normal update to Release B succeeds and replaces Release A cache on activate
   const envB = createSwEnv(releaseB, async (req) => {
     const path = new URL(req.url).pathname.replace('/app/', '');
     return makeResponse(releaseB.contents[path]);

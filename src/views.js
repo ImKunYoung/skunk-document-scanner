@@ -79,7 +79,7 @@ export function libraryView(query, sort) {
       </div>
       <div id="library-results"></div>
     </section>
-    <footer class="workspace-footer"><span>${icon('shield')}스캔, 보정, OCR은 기기에서 처리됩니다.</span><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></footer>`;
+    <footer class="workspace-footer"><span>${icon('shield')}스캔, 보정, OCR은 기기에서 처리됩니다.</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
 }
 
 export function libraryResults(docs, query, imageURL) {

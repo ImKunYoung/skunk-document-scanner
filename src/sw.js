@@ -3,6 +3,8 @@ const prefix = `skunk-scan:${scope}:`;
 const cacheName = prefix + REVISION;
 const urls = new Set(FILES.map((file) => new URL(file, scope).href));
 const entry = new URL('index.html', scope).href;
+const scopeUrl = new URL(scope);
+const entryUrl = new URL('index.html', scope);
 const expectedHashes = new Map(FILES.map((file) => [new URL(file, scope).href, HASHES[file]]));
 
 async function sha256Hex(buffer) {
@@ -45,11 +47,14 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
-  const url = request.url;
-  const navigation = request.mode === 'navigate' && url.startsWith(scope);
-  if (!navigation && !urls.has(url)) return;
+  const parsed = new URL(request.url);
+  const url = request.url.split('#')[0];
+  const isEntry = request.mode === 'navigate'
+    && parsed.origin === scopeUrl.origin
+    && (parsed.pathname === scopeUrl.pathname || parsed.pathname === entryUrl.pathname);
+  if (!isEntry && !urls.has(url)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
-    return (await cache.match(navigation ? entry : url)) ?? fetch(request);
+    return (await cache.match(isEntry ? entry : url)) ?? fetch(request);
   })());
 });
