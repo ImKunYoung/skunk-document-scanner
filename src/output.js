@@ -229,13 +229,25 @@ async function makePdf(doc, fitA4) {
   return new Blob([await pdf.save()], { type: 'application/pdf' });
 }
 
+export function formatTxtExport(pages) {
+  if (!pages.length) return '';
+  if (pages.length === 1) return ocrText(pages[0]);
+  const sections = [];
+  for (let i = 0; i < pages.length; i++) {
+    const text = ocrText(pages[i]);
+    if (!text) continue;
+    sections.push(`[${i + 1}페이지]\n${text}`);
+  }
+  return sections.join('\n\n');
+}
+
 export async function exportDocument(doc, format) {
   const basename = safeName(doc.title);
   if (format === 'txt') {
-    const texts = doc.pages.map(ocrText).filter(Boolean);
-    if (!texts.length) throw new Error('내보낼 텍스트가 없습니다. 먼저 문자 인식을 실행하거나 텍스트를 입력해 주세요.');
+    const text = formatTxtExport(doc.pages);
+    if (!text) throw new Error('내보낼 텍스트가 없습니다. 먼저 문자 인식을 실행하거나 텍스트를 입력해 주세요.');
     return {
-      blob: new Blob([texts.join('\n\n')], { type: 'text/plain;charset=utf-8' }),
+      blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
       filename: `${basename}.txt`,
     };
   }

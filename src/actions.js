@@ -305,19 +305,78 @@ export function openRecognition({ doc, page, save, onSaved }) {
   sync();
 }
 
+export function summarizeExportOcr(pages) {
+  const total = pages.length;
+  const pageNumbers = [];
+  for (let i = 0; i < total; i++) {
+    if (pages[i]?.ocr?.text?.trim()) pageNumbers.push(i + 1);
+  }
+  return { total, recognized: pageNumbers.length, pageNumbers };
+}
+
+export function formatPageRanges(pageNumbers) {
+  if (!pageNumbers.length) return '';
+  const ranges = [];
+  let start = pageNumbers[0];
+  let end = pageNumbers[0];
+  for (let i = 1; i < pageNumbers.length; i++) {
+    const current = pageNumbers[i];
+    if (current === end + 1) {
+      end = current;
+    } else {
+      ranges.push(start === end ? `${start}` : `${start}~${end}`);
+      start = current;
+      end = current;
+    }
+  }
+  ranges.push(start === end ? `${start}` : `${start}~${end}`);
+  if (ranges.length > 6) {
+    return `${ranges.slice(0, 5).join(', ')} 등 ${pageNumbers.length}페이지`;
+  }
+  return `${ranges.join(', ')}페이지`;
+}
+
+export function describeExportFormats(doc) {
+  const { total, recognized, pageNumbers } = summarizeExportOcr(doc.pages);
+  const partial = recognized > 0 && recognized < total;
+  const rangeText = partial ? formatPageRanges(pageNumbers) : '';
+  const pdfSuffix = !recognized
+    ? ''
+    : partial
+      ? ` · ${total}장 중 ${recognized}장 텍스트 검색 가능 (${rangeText})`
+      : total === 1
+        ? ' · 텍스트 검색 가능'
+        : ` · 전체 ${total}장 텍스트 검색 가능`;
+  const txtDescription = !recognized
+    ? '먼저 문자 인식을 실행해 주세요'
+    : total === 1
+      ? '문자 인식 결과 1장'
+      : partial
+        ? `${total}장 중 ${recognized}장 (${rangeText})`
+        : `전체 ${total}장 (페이지 번호 포함)`;
+  return {
+    total,
+    recognized,
+    pageNumbers,
+    pdfA4: `모든 페이지를 A4 세로 크기로${pdfSuffix}`,
+    pdfOriginal: `페이지마다 이미지 크기 사용${pdfSuffix}`,
+    jpg: total === 1 ? '한 장의 이미지' : '페이지 순서대로 담은 ZIP',
+    txt: txtDescription,
+  };
+}
+
 export function openExport(doc) {
-  const recognized = doc.pages.filter((page) => page.ocr?.text?.trim()).length;
-  const imageDescription = doc.pages.length === 1 ? '한 장의 이미지' : '페이지 순서대로 담은 ZIP';
+  const summary = describeExportFormats(doc);
   let url;
   let file;
   const dialog = openDialog('action-dialog', `
-    ${dialogHeader('내보내기', `${doc.pages.length}장 · ${doc.title}`)}
+    ${dialogHeader('내보내기', `${summary.total}장 · ${doc.title}`)}
     <div class="action-body">
       <div class="export-formats">
-        <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>모든 페이지를 A4 세로 크기로${recognized ? ' · 텍스트 검색 가능' : ''}</small></span>${icon('chevron')}</button>
-        <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>페이지마다 이미지 크기 사용${recognized ? ' · 텍스트 검색 가능' : ''}</small></span>${icon('chevron')}</button>
-        <button type="button" class="format-row" data-format="jpg"><span class="format-icon jpg">JPG</span><span><strong>JPG 이미지</strong><small>${imageDescription}</small></span>${icon('chevron')}</button>
-        <button type="button" class="format-row" data-format="txt" ${recognized ? '' : 'disabled'}><span class="format-icon txt">TXT</span><span><strong>텍스트 파일</strong><small>${recognized ? `문자 인식 결과 ${recognized}장` : '먼저 문자 인식을 실행해 주세요'}</small></span>${icon('chevron')}</button>
+        <button type="button" class="format-row" data-format="pdf"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · A4 맞춤</strong><small>${summary.pdfA4}</small></span>${icon('chevron')}</button>
+        <button type="button" class="format-row" data-format="pdf-original"><span class="format-icon pdf">PDF</span><span><strong>PDF 문서 · 원본 크기</strong><small>${summary.pdfOriginal}</small></span>${icon('chevron')}</button>
+        <button type="button" class="format-row" data-format="jpg"><span class="format-icon jpg">JPG</span><span><strong>JPG 이미지</strong><small>${summary.jpg}</small></span>${icon('chevron')}</button>
+        <button type="button" class="format-row" data-format="txt" ${summary.recognized ? '' : 'disabled'}><span class="format-icon txt">TXT</span><span><strong>텍스트 파일</strong><small>${summary.txt}</small></span>${icon('chevron')}</button>
       </div>
       <p class="inline-message" role="status"></p>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>

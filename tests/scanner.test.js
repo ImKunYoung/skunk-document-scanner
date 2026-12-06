@@ -409,7 +409,7 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   const jpg = await download(page, dialog, /JPG 이미지/);
   assert.deepEqual(Object.keys(unzipSync(jpg.bytes)), ['archive-001.jpg', 'archive-002.jpg', 'archive-003.jpg']);
   const txt = await download(page, dialog, /텍스트 파일/);
-  assert.equal(txt.bytes.toString('utf8'), recognized);
+  assert.equal(txt.bytes.toString('utf8'), `[1페이지]\n${recognized}`);
   await dialog.getByRole('button', { name: '닫기' }).click();
 
   await page.reload();
