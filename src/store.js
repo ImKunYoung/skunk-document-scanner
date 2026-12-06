@@ -11,8 +11,7 @@ function summarize({ id, title, updatedAt, pages, revision = 0 }) {
   return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, revision };
 }
 
-export async function openLibrary() {
-  // Close older clients before they can write without checking revisions.
+export async function openLibrary({ onBlocked } = {}) {
   const request = indexedDB.open('skunk-scan', 3);
   request.onupgradeneeded = ({ oldVersion }) => {
     if (oldVersion >= 2) return;
@@ -22,7 +21,6 @@ export async function openLibrary() {
       db.createObjectStore('documents', { keyPath: 'id' });
       db.createObjectStore('sources', { keyPath: 'id' });
     } else {
-      // Backfill one document at a time in the schema upgrade transaction.
       const migration = request.transaction.objectStore('documents').openCursor();
       migration.onsuccess = () => {
         const cursor = migration.result;
@@ -31,6 +29,9 @@ export async function openLibrary() {
         cursor.continue();
       };
     }
+  };
+  request.onblocked = () => {
+    onBlocked?.();
   };
   const db = await result(request);
   db.onversionchange = () => db.close();

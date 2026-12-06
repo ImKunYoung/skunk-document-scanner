@@ -12,10 +12,67 @@
     <link rel="apple-touch-icon" href="./scan-192.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <title>스컹크 스캔 — 내 보관함</title>
+    <style>
+      body { margin: 0; font-family: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', system-ui, sans-serif; color: #182a23; background: #f4f6f2; }
+      #app { display: grid; min-height: 100dvh; }
+      .startup { grid-column: 1 / -1; align-self: center; justify-self: center; max-width: 440px; text-align: center; padding: 24px; }
+      .startup h1 { margin: 0; font-size: 24px; letter-spacing: -.04em; line-height: 1.3; }
+      .startup p { margin: 10px 0 0; color: #53655c; font-size: 14px; line-height: 1.6; word-break: keep-all; }
+      .startup-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+      .startup-button { display: inline-flex; align-items: center; justify-content: center; min-height: 43px; padding: 9px 16px; border: 1px solid #174837; border-radius: 10px; background: #174837; color: #fff; font: inherit; font-size: 14px; font-weight: 700; text-decoration: none; cursor: pointer; }
+      .startup-button:hover { background: #10382b; }
+    </style>
+    <noscript>
+      <style>
+        .startup-loading { display: none; }
+      </style>
+    </noscript>
   </head>
   <body>
-    <div id="app"><main class="startup" aria-busy="true">보관함을 여는 중…</main></div>
+    <div id="app">
+      <main class="startup startup-loading" aria-busy="true">보관함을 여는 중…</main>
+      <noscript>
+        <main class="startup" role="alert">
+          <h1>자바스크립트가 필요해요</h1>
+          <p>이 브라우저에서 자바스크립트가 꺼져 있어 보관함을 열 수 없어요. 브라우저 설정에서 자바스크립트를 허용한 뒤 다시 시도해 주세요.</p>
+          <div class="startup-actions">
+            <a class="startup-button" href="./">다시 시도</a>
+          </div>
+        </main>
+      </noscript>
+    </div>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <script type="module" src="/src/main.js"></script>
+    <script>
+      (function () {
+        var app = document.getElementById('app');
+        var entry = document.querySelector('script[type="module"]');
+        var failed = false;
+        function showEntryFailure() {
+          if (failed || app.dataset.booted === '1') return;
+          failed = true;
+          app.innerHTML =
+            '<main class="startup" role="alert">' +
+            '<h1>앱을 시작하지 못했어요</h1>' +
+            '<p>필요한 앱 파일을 불러오지 못했어요. 네트워크 연결이나 브라우저 상태를 확인한 뒤 다시 시도해 주세요.</p>' +
+            '<div class="startup-actions">' +
+            '<button type="button" class="startup-button" data-entry-retry>다시 시도</button>' +
+            '</div>' +
+            '</main>';
+          var retry = app.querySelector('[data-entry-retry]');
+          if (retry) retry.addEventListener('click', function () { location.reload(); });
+        }
+        if (entry) entry.addEventListener('error', showEntryFailure, { once: true });
+        window.addEventListener('error', function () {
+          if (app.dataset.booted !== '1') showEntryFailure();
+        });
+        window.addEventListener('unhandledrejection', function () {
+          if (app.dataset.booted !== '1') showEntryFailure();
+        });
+        setTimeout(function () {
+          if (app.dataset.booted !== '1') showEntryFailure();
+        }, 8000);
+      })();
+    </script>
   </body>
 </html>
