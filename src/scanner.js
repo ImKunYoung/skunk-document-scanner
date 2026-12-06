@@ -37,10 +37,10 @@ export function openScanner({ importOnly, append, onFinish }) {
         </fieldset>
         ${liveCamera ? '<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>' : ''}
       </div>
-      ${importOnly ? `<label class="drop-zone" for="scan-files" tabindex="0">
-        <span class="drop-icon">${icon('images')}</span><strong>사진을 선택하거나 여기에 놓기</strong>
-        <span>여러 장을 한 번에 가져올 수 있어요.</span>
-      </label>` : `<div class="camera-stage">
+      ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
+        <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진을 선택하거나 여기에 놓기</strong>
+        <span id="drop-zone-hint">여러 장을 한 번에 가져올 수 있어요.</span>
+      </button>` : `<div class="camera-stage">
         <video playsinline muted hidden aria-label="카메라 미리보기"></video>
         <svg class="camera-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" hidden><polygon/></svg>
         <div class="camera-guides" aria-hidden="true"><i></i><i></i><i></i><i></i><b hidden></b></div>
@@ -130,7 +130,7 @@ export function openScanner({ importOnly, append, onFinish }) {
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, [data-file], [data-done]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done]')) input.disabled = value;
     if (shutter) shutter.disabled = value || !hasLiveVideo();
     if (startButton) startButton.disabled = value || starting;
   }
@@ -304,9 +304,7 @@ export function openScanner({ importOnly, append, onFinish }) {
   importInput(files);
   if (capture) importInput(capture);
   done.addEventListener('click', () => dialog.close());
-  drop?.addEventListener('keydown', (event) => {
-    if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); files.click(); }
-  });
+  drop?.addEventListener('click', () => files.click());
   drop?.addEventListener('dragover', (event) => {
     event.preventDefault();
     if (!busy) drop.classList.add('over');
