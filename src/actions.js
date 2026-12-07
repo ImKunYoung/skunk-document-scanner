@@ -365,6 +365,21 @@ export function describeExportFormats(doc) {
   };
 }
 
+export function formatPdfFontWarning(textReport, totalPages = 1) {
+  const unsupportedChars = textReport?.unsupportedChars ?? [];
+  if (!unsupportedChars.length) return '';
+  const preview = unsupportedChars.slice(0, 5).map((ch) => `「${ch}」`).join(', ');
+  const extra = unsupportedChars.length > 5 ? ` 등 ${unsupportedChars.length}종` : '';
+  const unsupportedPages = textReport.unsupportedPages ?? [];
+  const pageInfo = totalPages > 1 && unsupportedPages.length
+    ? ` (${formatPageRanges(unsupportedPages)})`
+    : '';
+  const scope = textReport.hasSearchableText
+    ? '지원되는 한글·영문·기본 기호만 PDF에서 검색할 수 있어요.'
+    : 'PDF 검색 레이어에 넣을 수 있는 지원 문자가 없어요.';
+  return `PDF 글꼴이 지원하지 않는 문자(${preview}${extra})${pageInfo}는 검색 레이어에서 제외했어요. ${scope} 원문 전체가 필요하면 텍스트 파일(TXT)로 내보내 주세요.`;
+}
+
 export function openExport(doc) {
   const summary = describeExportFormats(doc);
   let url;
@@ -395,7 +410,7 @@ export function openExport(doc) {
     status.textContent = '이 기기에서 파일을 만드는 중…';
     try {
       const { exportDocument } = await import('./output.js');
-      const { blob, filename } = await exportDocument(doc, button.dataset.format);
+      const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format);
       url = URL.createObjectURL(blob);
       file = prepareShareFile(blob, filename);
       const canShare = Boolean(file && navigator.canShare?.({ files: [file] }));
@@ -404,9 +419,12 @@ export function openExport(doc) {
       ready.querySelector('.filename').textContent = filename;
       share.hidden = !canShare;
       ready.hidden = false;
-      status.textContent = canShare
-        ? '파일을 준비했어요.'
-        : '파일을 준비했어요. 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.';
+      const fontWarning = formatPdfFontWarning(textReport, doc.pages.length);
+      status.textContent = fontWarning
+        ? `파일을 준비했어요. ${fontWarning}`
+        : canShare
+          ? '파일을 준비했어요.'
+          : '파일을 준비했어요. 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.';
     } catch (error) {
       console.error('Scan export failed:', error);
       status.textContent = message(error, '파일을 만들지 못했어요.');
