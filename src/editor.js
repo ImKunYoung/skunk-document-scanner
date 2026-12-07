@@ -1,4 +1,4 @@
-import { decodeImage, detectDocument, detectGutter, fullCorners, imageCanvas, renderPages } from './vision.js';
+import { decodeImage, detectDocument, detectGutter, erasureToSource, fullCorners, imageCanvas, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
@@ -86,8 +86,20 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   const splitInput = dialog.querySelector('[data-split]');
 
   const automaticSplit = () => autoSplit ??= detectGutter(pixels, settings.corners);
-  const renderEditedPages = (maxSide) => renderPages(pixels,
-    book && settings.split == null ? { ...settings, split: automaticSplit() } : settings, maxSide);
+  const effectiveSettings = () => (book && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
+  const renderEditedPages = (maxSide) => renderPages(pixels, effectiveSettings(), maxSide);
+  let legacyChecked = false;
+  function upgradeLegacyErasures() {
+    if (legacyChecked) return;
+    legacyChecked = true;
+    if (!settings.erasures.some((spot) => spot && !Number.isFinite(spot.sx))) return;
+    const baseSettings = book && source.settings.split == null
+      ? { ...source.settings, split: detectGutter(pixels, source.settings.corners) }
+      : source.settings;
+    settings.erasures = settings.erasures.map((spot) => (
+      !spot || Number.isFinite(spot.sx) ? spot : erasureToSource(pixels, baseSettings, spot.side, spot)
+    ));
+  }
 
   function setDiscardPrompt(open) {
     if (open && !confirmingDiscard) {
@@ -153,6 +165,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   }
 
   function setPoint(event, index) {
+    upgradeLegacyErasures();
     const bounds = sourceSheet.getBoundingClientRect();
     settings.corners[index] = { x: fraction((event.clientX - bounds.left) / bounds.width), y: fraction((event.clientY - bounds.top) / bounds.height) };
     autoSplit = undefined;
@@ -171,6 +184,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
       const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
       if (!direction || working) return;
       event.preventDefault();
+      upgradeLegacyErasures();
       const { x, y } = settings.corners[index];
       const step = event.shiftKey ? 0.04 : 0.01;
       settings.corners[index] = { x: fraction(x + direction[0] * step), y: fraction(y + direction[1] * step) };
@@ -182,7 +196,12 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   result.addEventListener('click', (event) => {
     if (!erase || working || !(event.target instanceof HTMLCanvasElement)) return;
     const bounds = event.target.getBoundingClientRect();
-    settings.erasures.push({ side: activeSide, x: fraction((event.clientX - bounds.left) / bounds.width), y: fraction((event.clientY - bounds.top) / bounds.height), radius: radius.valueAsNumber / 100 });
+    const spot = {
+      x: fraction((event.clientX - bounds.left) / bounds.width),
+      y: fraction((event.clientY - bounds.top) / bounds.height),
+      radius: radius.valueAsNumber / 100,
+    };
+    settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot));
     refresh();
   });
 
@@ -191,12 +210,13 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     if (!button || working) return;
     if (button.dataset.tab) showTab(button.dataset.tab);
     else if (button.hasAttribute('data-rotate')) {
+      upgradeLegacyErasures();
       settings.turns = (settings.turns + 1) % 4;
-      for (const spot of settings.erasures) [spot.x, spot.y] = [1 - spot.y, spot.x];
       showTab('result');
     } else if (button.hasAttribute('data-detect')) {
       const outline = detectDocument(pixels, settings.mode);
       if (outline) {
+        upgradeLegacyErasures();
         settings.corners = outline.corners;
         autoSplit = undefined;
         showTab('crop');
@@ -205,11 +225,13 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         warning.textContent = '테두리를 찾지 못했어요. 모서리를 직접 맞춰 주세요.';
       }
     } else if (button.hasAttribute('data-full')) {
+      upgradeLegacyErasures();
       settings.corners = fullCorners();
       autoSplit = undefined;
       showTab('crop');
     } else if (button.hasAttribute('data-auto-split')) {
       try {
+        upgradeLegacyErasures();
         automaticSplit();
         settings.split = null;
         showTab('result');
@@ -234,12 +256,15 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   dialog.addEventListener('change', (event) => {
     const target = event.target;
     if (target.id === 'scan-filter') settings.filter = target.value;
-    else if (target.hasAttribute('data-straighten')) settings.straighten = target.checked;
-    else if (target.hasAttribute('data-side')) activeSide = Number(target.value);
+    else if (target.hasAttribute('data-straighten')) {
+      upgradeLegacyErasures();
+      settings.straighten = target.checked;
+    } else if (target.hasAttribute('data-side')) activeSide = Number(target.value);
     else return;
     showTab('result');
   });
   splitInput?.addEventListener('input', () => {
+    upgradeLegacyErasures();
     settings.split = splitInput.valueAsNumber / 100;
     showTab('result');
   });

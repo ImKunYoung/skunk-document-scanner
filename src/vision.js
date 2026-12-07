@@ -812,13 +812,141 @@ function applyFilter(raster, filter) {
   }
 }
 
+function invertMatrix(matrix) {
+  const [a, b, c, d, e, f, g, h] = matrix;
+  return [
+    e - f * h, c * h - b, b * f - c * e,
+    f * g - d, a - c * g, c * d - a * f,
+    d * h - e * g, b * g - a * h, a * e - b * d,
+  ];
+}
+
+function curveShift(curve, u, v) {
+  if (!curve) return 0;
+  const t = 2 * u - 1;
+  const top = curve[0].offset(t);
+  const bottom = curve[1].offset(t);
+  const band = clamp((v - 0.29) / 0.42, 0, 1);
+  const taper = clamp(Math.min(v, 1 - v) / 0.12, 0, 1);
+  return (top + (bottom - top) * band) * taper;
+}
+
+function unrotatePoint(u, v, turns) {
+  if (turns === 1) return [v, 1 - u];
+  if (turns === 2) return [1 - u, 1 - v];
+  if (turns === 3) return [1 - v, u];
+  return [u, v];
+}
+
+function rotatePoint(u, v, turns) {
+  if (turns === 1) return [1 - v, u];
+  if (turns === 2) return [1 - u, 1 - v];
+  if (turns === 3) return [v, 1 - u];
+  return [u, v];
+}
+
+function outputPointToSource(geometry, split, side, curve, turns, uOut, vOut) {
+  let [u, v] = unrotatePoint(uOut, vOut, turns);
+  if (curve) v += curveShift(curve, u, v);
+  if (split != null) u = side === 0 ? u * split : split + u * (1 - split);
+  const [a, b, c, d, e, f, g, h] = geometry.matrix;
+  const w = g * u + h * v + 1;
+  const rx = (a * u + b * v + c) / w;
+  const ry = (d * u + e * v + f) / w;
+  return {
+    sx: (geometry.roi.x + rx * geometry.roi.width) / geometry.sourceWidth,
+    sy: (geometry.roi.y + ry * geometry.roi.height) / geometry.sourceHeight,
+  };
+}
+
+function sourcePointToOutput(geometry, inverse, split, side, curve, turns, sx, sy) {
+  const rx = (sx * geometry.sourceWidth - geometry.roi.x) / geometry.roi.width;
+  const ry = (sy * geometry.sourceHeight - geometry.roi.y) / geometry.roi.height;
+  const [ia, ib, ic, id, ie, if_, ig, ih, ii] = inverse;
+  const w = ig * rx + ih * ry + ii;
+  if (Math.abs(w) < 1e-12) return null;
+  let u = (ia * rx + ib * ry + ic) / w;
+  let v = (id * rx + ie * ry + if_) / w;
+  if (split != null) u = side === 0 ? u / split : (u - split) / (1 - split);
+  if (curve) {
+    let shifted = v;
+    for (let i = 0; i < 8; i++) shifted = v - curveShift(curve, u, shifted);
+    v = shifted;
+  }
+  const [x, y] = rotatePoint(u, v, turns);
+  return { x, y };
+}
+
+function outputToSourceScale(geometry, split, side, curve, turns, outWidth, outHeight, uOut, vOut) {
+  const eps = 0.001;
+  const p0 = outputPointToSource(geometry, split, side, curve, turns, uOut, vOut);
+  const px = outputPointToSource(geometry, split, side, curve, turns, uOut + eps, vOut);
+  const py = outputPointToSource(geometry, split, side, curve, turns, uOut, vOut + eps);
+  const sx = Math.hypot((px.sx - p0.sx) * geometry.sourceWidth, (px.sy - p0.sy) * geometry.sourceHeight) / (eps * outWidth);
+  const sy = Math.hypot((py.sx - p0.sx) * geometry.sourceWidth, (py.sy - p0.sy) * geometry.sourceHeight) / (eps * outHeight);
+  return Math.sqrt(Math.max(1e-12, sx * sy));
+}
+
+function resolveSpot(geometry, inverse, split, side, curve, turns, outWidth, outHeight, spot) {
+  if (!Number.isFinite(spot?.sx) || !Number.isFinite(spot?.sy) || !Number.isFinite(spot?.sr)) return spot;
+  if (spot.sr <= 0) return null;
+  const pos = sourcePointToOutput(geometry, inverse, split, side, curve, turns, spot.sx, spot.sy);
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null;
+  if (pos.x < -1.5 || pos.x > 2.5 || pos.y < -1.5 || pos.y > 2.5) return null;
+  const scale = outputToSourceScale(geometry, split, side, curve, turns, outWidth, outHeight, pos.x, pos.y);
+  const radius = (spot.sr * Math.min(geometry.sourceWidth, geometry.sourceHeight)) / (scale * Math.min(outWidth, outHeight));
+  if (!Number.isFinite(radius) || radius <= 0) return null;
+  return { x: pos.x, y: pos.y, radius };
+}
+
+export function erasureToSource(source, settings, side, spot) {
+  const geometry = cropGeometry(source, settings.corners);
+  const turns = settings.turns ?? 0;
+  const book = settings.mode === 'book';
+  let split = null;
+  let curve = null;
+  let preW;
+  let preH;
+  if (!book) {
+    [preW, preH] = fit(geometry.width, geometry.height, MAX_PAGE_SIDE, MAX_PIXELS);
+  } else {
+    const pageLimit = 650;
+    const sourceLimit = Math.min(MAX_SOURCE_SIDE, Math.max(ANALYSIS_SIDE, pageLimit * 2));
+    const scale = Math.min(1, pageLimit / geometry.height, Math.min(MAX_SOURCE_SIDE, 2 * pageLimit) / geometry.width,
+      Math.sqrt(MAX_PIXELS / (geometry.width * geometry.height)));
+    const width = Math.max(2, Math.round(geometry.width * scale));
+    const height = Math.max(1, Math.round(geometry.height * scale));
+    const rawSplit = settings.split ?? sourceGutter(source, geometry);
+    const seam = Math.round(rawSplit * width);
+    if (!Number.isFinite(rawSplit) || rawSplit <= 0 || rawSplit >= 1 || seam < 1 || seam >= width ||
+      Math.min(rawSplit, 1 - rawSplit) * geometry.width < 8) {
+      throw new Error('책의 양쪽 페이지가 보이도록 가운데 접힌 위치를 조정해 주세요.');
+    }
+    const left = side === 0 ? 0 : seam;
+    const right = side === 0 ? seam : width;
+    if (settings.straighten) {
+      const input = readSource(source, geometry, sourceLimit);
+      const spread = rectify(input, geometry.matrix, width, height);
+      curve = pageCurvature(spread, left, right);
+    }
+    split = seam / width;
+    [preW, preH] = fit(right - left, height, pageLimit);
+  }
+  const outW = turns % 2 ? preH : preW;
+  const outH = turns % 2 ? preW : preH;
+  const pos = outputPointToSource(geometry, split, side, curve, turns, spot.x, spot.y);
+  const scale = outputToSourceScale(geometry, split, side, curve, turns, outW, outH, spot.x, spot.y);
+  const sr = (spot.radius * Math.min(outW, outH) * scale) / Math.min(geometry.sourceWidth, geometry.sourceHeight);
+  return { side, sx: pos.sx, sy: pos.sy, sr };
+}
+
 function eraseSpot({ width, height, data }, spot) {
   const { x, y, radius } = spot;
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) ||
-    x < 0 || x > 1 || y < 0 || y > 1 || radius <= 0) return;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius) || radius <= 0) return;
   const cx = x * (width - 1);
   const cy = y * (height - 1);
   const r = Math.max(1, Math.min(width, height) * Math.min(1, radius));
+  if (cx + r < 0 || cx - r > width - 1 || cy + r < 0 || cy - r > height - 1) return;
   const samples = [];
   for (const zoom of [1.12, 1.33, 1.57, 1.83]) {
     for (let i = 0; i < 24; i++) {
@@ -831,7 +959,6 @@ function eraseSpot({ width, height, data }, spot) {
     }
   }
   if (!samples.length) return;
-  // A trimmed upper middle band prefers unprinted paper without taking glare.
   samples.sort((a, b) => a.value - b.value);
   const start = Math.floor(samples.length * 0.53);
   const end = Math.max(start + 1, Math.ceil(samples.length * 0.77));
@@ -870,10 +997,12 @@ function eraseSpot({ width, height, data }, spot) {
   }
 }
 
-function finishPage(raster, settings, side) {
+function finishPage(raster, settings, side, resolve) {
   applyFilter(raster, settings.filter);
   for (const spot of settings.erasures ?? []) {
-    if (spot?.side === side) eraseSpot(raster, spot);
+    if (spot?.side !== side) continue;
+    const resolved = resolve ? resolve(spot) : spot;
+    if (resolved) eraseSpot(raster, resolved);
   }
   const canvas = makeCanvas(raster.width, raster.height);
   canvas.getContext('2d', { alpha: false }).putImageData(raster, 0, 0);
@@ -882,15 +1011,16 @@ function finishPage(raster, settings, side) {
 
 export function renderPages(source, settings, maxSide = 2048) {
   const geometry = cropGeometry(source, settings.corners);
+  const inverse = invertMatrix(geometry.matrix);
   const turns = settings.turns ?? 0;
   const pageLimit = clamp(Number.isFinite(maxSide) ? maxSide : 2048, 1, MAX_PAGE_SIDE);
   const book = settings.mode === 'book';
-  // Keep capture resolution where useful while bounding the temporary RGBA buffers.
   const sourceLimit = Math.min(MAX_SOURCE_SIDE, Math.max(ANALYSIS_SIDE, pageLimit * (book ? 2 : 1.5)));
   const input = readSource(source, geometry, sourceLimit);
   if (!book) {
     const [width, height] = fit(geometry.width, geometry.height, pageLimit, MAX_PIXELS);
-    return [finishPage(rectify(input, geometry.matrix, width, height, turns), settings, 0)];
+    const raster = rectify(input, geometry.matrix, width, height, turns);
+    return [finishPage(raster, settings, 0, (spot) => resolveSpot(geometry, inverse, null, 0, null, turns, raster.width, raster.height, spot))];
   }
   const scale = Math.min(1, pageLimit / geometry.height, Math.min(MAX_SOURCE_SIDE, 2 * pageLimit) / geometry.width,
     Math.sqrt(MAX_PIXELS / (geometry.width * geometry.height)));
@@ -903,12 +1033,14 @@ export function renderPages(source, settings, maxSide = 2048) {
     Math.min(split, 1 - split) * geometry.width < 8) {
     throw new Error('책의 양쪽 페이지가 보이도록 가운데 접힌 위치를 조정해 주세요.');
   }
+  const actualSplit = seam / width;
   const pages = [];
   for (let side = 0; side < 2; side++) {
     const left = side === 0 ? 0 : seam;
     const right = side === 0 ? seam : width;
     const curve = settings.straighten ? pageCurvature(spread, left, right) : null;
-    pages.push(finishPage(bookPage(spread, left, right, pageLimit, turns, curve), settings, side));
+    const raster = bookPage(spread, left, right, pageLimit, turns, curve);
+    pages.push(finishPage(raster, settings, side, (spot) => resolveSpot(geometry, inverse, actualSplit, side, curve, turns, raster.width, raster.height, spot)));
   }
   return pages;
 }
