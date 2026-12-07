@@ -1,15 +1,5 @@
-import { canvasBlob, detectDocument, imageCanvas } from './vision.js';
+import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
-
-function sceneDifference(a, b) {
-  let drift = 0;
-  for (let i = 0; i < 4; i++) {
-    drift = Math.max(drift, Math.hypot(a.corners[i].x - b.corners[i].x, a.corners[i].y - b.corners[i].y));
-  }
-  let light = 0;
-  for (let i = 0; i < a.fingerprint.length; i++) light += Math.abs(a.fingerprint[i] - b.fingerprint[i]);
-  return { drift, light: light / a.fingerprint.length };
-}
 
 export function openScanner({ importOnly, append, onFinish }) {
   const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
@@ -182,7 +172,7 @@ export function openScanner({ importOnly, append, onFinish }) {
         stableFrames = motion && motion.drift < 0.022 && motion.light < 5 ? stableFrames + 1 : 0;
         if (auto?.checked) {
           const change = lastCapture && sceneDifference(lastCapture, frame);
-          const changed = !change || change.drift > 0.052 || change.light > 5;
+          const changed = !change || change.drift > 0.052 || change.detail > 0.14 || change.peak - 4 * change.detail > 0.34;
           if (changed && stableFrames >= 4) void shoot(frame);
           else say(changed ? '움직이지 않으면 자동으로 촬영합니다.' : '페이지를 넘기면 다음 장을 촬영합니다.');
         }

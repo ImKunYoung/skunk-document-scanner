@@ -284,22 +284,138 @@ function scanComponents(width, height, threshold, bright, book) {
   return best;
 }
 
-function fingerprint(width, height) {
-  const cells = new Uint8Array(16 * 12);
-  for (let row = 0; row < 12; row++) {
-    const y0 = Math.floor(row * height / 12);
-    const y1 = Math.floor((row + 1) * height / 12);
-    for (let col = 0; col < 16; col++) {
-      const x0 = Math.floor(col * width / 16);
-      const x1 = Math.floor((col + 1) * width / 16);
+const FINGERPRINT_COLS = 32;
+const FINGERPRINT_ROWS = 24;
+
+function fingerprint(width, height, corners) {
+  const cells = new Uint8Array(FINGERPRINT_COLS * FINGERPRINT_ROWS);
+  const [tl, tr, br, bl] = corners;
+  const maxX = width - 1;
+  const maxY = height - 1;
+  for (let row = 0; row < FINGERPRINT_ROWS; row++) {
+    const v0 = 0.03 + 0.94 * row / FINGERPRINT_ROWS;
+    const v1 = 0.03 + 0.94 * (row + 1) / FINGERPRINT_ROWS;
+    for (let col = 0; col < FINGERPRINT_COLS; col++) {
+      const u0 = 0.03 + 0.94 * col / FINGERPRINT_COLS;
+      const u1 = 0.03 + 0.94 * (col + 1) / FINGERPRINT_COLS;
       let sum = 0;
-      for (let y = y0; y < y1; y++) {
-        for (let x = x0; x < x1; x++) sum += liveGray[y * width + x];
+      for (let sy = 0; sy < 3; sy++) {
+        const v = v0 + (v1 - v0) * (sy + 0.5) / 3;
+        const leftX = tl.x + (bl.x - tl.x) * v;
+        const leftY = tl.y + (bl.y - tl.y) * v;
+        const rightX = tr.x + (br.x - tr.x) * v;
+        const rightY = tr.y + (br.y - tr.y) * v;
+        for (let sx = 0; sx < 3; sx++) {
+          const u = u0 + (u1 - u0) * (sx + 0.5) / 3;
+          const fx = clamp((leftX + (rightX - leftX) * u) * maxX, 0, maxX);
+          const fy = clamp((leftY + (rightY - leftY) * u) * maxY, 0, maxY);
+          const x0 = Math.floor(fx);
+          const y0 = Math.floor(fy);
+          const x1 = Math.min(maxX, x0 + 1);
+          const y1 = Math.min(maxY, y0 + 1);
+          const tx = fx - x0;
+          const ty = fy - y0;
+          const top = liveGray[y0 * width + x0] * (1 - tx) + liveGray[y0 * width + x1] * tx;
+          const bottom = liveGray[y1 * width + x0] * (1 - tx) + liveGray[y1 * width + x1] * tx;
+          sum += top * (1 - ty) + bottom * ty;
+        }
       }
-      cells[row * 16 + col] = Math.round(sum / ((x1 - x0) * (y1 - y0)));
+      cells[row * FINGERPRINT_COLS + col] = Math.round(sum / 9);
     }
   }
   return cells;
+}
+
+function normalizeFingerprint(cells) {
+  const n = cells.length;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += cells[i];
+  const mean = sum / n;
+  let sq = 0;
+  for (let i = 0; i < n; i++) {
+    const d = cells[i] - mean;
+    sq += d * d;
+  }
+  const scale = Math.max(12, Math.sqrt(sq / n));
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = (cells[i] - mean) / scale;
+  return out;
+}
+
+function sampleGrid(grid, cols, rows, x, y) {
+  const cx = clamp(x, 0, cols - 1);
+  const cy = clamp(y, 0, rows - 1);
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const y1 = Math.min(rows - 1, y0 + 1);
+  const fx = cx - x0;
+  const fy = cy - y0;
+  const top = grid[y0 * cols + x0] * (1 - fx) + grid[y0 * cols + x1] * fx;
+  const bottom = grid[y1 * cols + x0] * (1 - fx) + grid[y1 * cols + x1] * fx;
+  return top * (1 - fy) + bottom * fy;
+}
+
+export function sceneDifference(a, b) {
+  let drift = 0;
+  for (let i = 0; i < 4; i++) {
+    drift = Math.max(drift, Math.hypot(a.corners[i].x - b.corners[i].x, a.corners[i].y - b.corners[i].y));
+  }
+  const n = a.fingerprint.length;
+  let light = 0;
+  for (let i = 0; i < n; i++) light += Math.abs(a.fingerprint[i] - b.fingerprint[i]);
+  light /= n;
+
+  const na = normalizeFingerprint(a.fingerprint);
+  const nb = normalizeFingerprint(b.fingerprint);
+  const cols = FINGERPRINT_COLS;
+  const rows = FINGERPRINT_ROWS;
+  const halfCols = cols >> 1;
+  const halfRows = rows >> 1;
+  const shifts = [-0.6, -0.3, 0, 0.3, 0.6];
+  let totalDetail = 0;
+  let peak1 = 0;
+  let peak2 = 0;
+
+  for (let qy = 0; qy < 2; qy++) {
+    const r0 = qy * halfRows;
+    const r1 = (qy + 1) * halfRows;
+    for (let qx = 0; qx < 2; qx++) {
+      const c0 = qx * halfCols;
+      const c1 = (qx + 1) * halfCols;
+      let bestDx = 0;
+      let bestDy = 0;
+      let bestSum = Infinity;
+      for (const dy of shifts) {
+        for (const dx of shifts) {
+          let sum = 0;
+          for (let r = r0; r < r1; r++) {
+            for (let c = c0; c < c1; c++) {
+              sum += Math.abs(na[r * cols + c] - sampleGrid(nb, cols, rows, c + dx, r + dy));
+            }
+          }
+          if (sum < bestSum) {
+            bestSum = sum;
+            bestDx = dx;
+            bestDy = dy;
+          }
+        }
+      }
+      totalDetail += bestSum;
+      for (let r = r0; r < r1; r++) {
+        for (let c = c0; c < c1; c++) {
+          const diff = Math.abs(na[r * cols + c] - sampleGrid(nb, cols, rows, c + bestDx, r + bestDy));
+          if (diff > peak1) {
+            peak2 = peak1;
+            peak1 = diff;
+          } else if (diff > peak2) {
+            peak2 = diff;
+          }
+        }
+      }
+    }
+  }
+  return { drift, light, detail: totalDetail / n, peak: (peak1 + peak2) / 2 };
 }
 
 export function detectDocument(source, mode = 'document') {
@@ -336,7 +452,7 @@ export function detectDocument(source, mode = 'document') {
     }
     if (best?.score >= 2.04) break;
   }
-  return best ? { corners: best.corners, fingerprint: fingerprint(width, height) } : null;
+  return best ? { corners: best.corners, fingerprint: fingerprint(width, height, best.corners) } : null;
 }
 
 function cropGeometry(source, corners) {
