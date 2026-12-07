@@ -540,7 +540,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
 
     await page.getByRole('button', { name: '내보내기' }).click();
     const partialTxt = await downloadExport(page, dialog, /텍스트 파일/);
-    assert.equal(partialTxt.bytes.toString('utf8'), rightText);
+    assert.equal(partialTxt.bytes.toString('utf8'), `[2페이지]\n${rightText}`);
     await dialog.getByRole('button', { name: '닫기' }).click();
     await dialog.waitFor({ state: 'hidden' });
 
