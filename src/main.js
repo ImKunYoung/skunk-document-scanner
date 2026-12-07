@@ -8,6 +8,7 @@ import { documentView, frame, libraryResults, libraryView } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
 
 const app = document.querySelector('#app');
+app.dataset.booted = '1';
 const toastNode = document.querySelector('#toast');
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const titles = new Intl.Collator('ko-KR', { numeric: true });
@@ -285,13 +286,44 @@ window.addEventListener('popstate', async () => {
   catch (error) { toast(message(error, '문서를 열 수 없어요. 다시 시도해 주세요.')); }
 });
 
-try {
-  library = await openLibrary();
-  summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
-  await openDocument(routeId(), true);
-} catch {
-  app.innerHTML = '<main class="startup"><h1>보관함을 열 수 없어요</h1><p>브라우저의 사이트 데이터 저장을 허용하고 이 페이지를 다시 열어 주세요.</p></main>';
+function showBlocked() {
+  app.innerHTML = `<main class="startup" role="status" aria-live="polite">
+    <h1>보관함 업그레이드를 기다리는 중이에요</h1>
+    <p>다른 탭이나 창에서 스컹크 스캔이 열려 있어 보관함을 업그레이드하지 못하고 있어요. 열려 있는 다른 탭을 닫으면 자동으로 열립니다.</p>
+    <div class="startup-actions">
+      <button type="button" class="startup-button" data-startup-retry>다시 시도</button>
+    </div>
+  </main>`;
+  app.querySelector('[data-startup-retry]')?.addEventListener('click', () => {
+    location.reload();
+  });
 }
+
+function showStartupError() {
+  app.innerHTML = `<main class="startup" role="alert">
+    <h1>보관함을 열 수 없어요</h1>
+    <p>브라우저의 사이트 데이터 저장을 허용한 뒤 다시 시도해 주세요.</p>
+    <div class="startup-actions">
+      <button type="button" class="startup-button" data-startup-retry>다시 시도</button>
+    </div>
+  </main>`;
+  app.querySelector('[data-startup-retry]')?.addEventListener('click', () => {
+    void boot();
+  });
+}
+
+async function boot() {
+  app.innerHTML = '<main class="startup startup-loading" aria-busy="true">보관함을 여는 중…</main>';
+  try {
+    library = await openLibrary({ onBlocked: showBlocked });
+    summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+    await openDocument(routeId(), true);
+  } catch {
+    showStartupError();
+  }
+}
+
+await boot();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).then(() => navigator.serviceWorker.ready).then(() => {
