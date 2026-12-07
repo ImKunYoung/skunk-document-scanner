@@ -1,3 +1,11 @@
+function tailKey(docId) {
+  return `${docId}\0tail`;
+}
+
+function pageKey(docId, pageId) {
+  return `${docId}\0page\0${pageId}`;
+}
+
 function result(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -45,6 +53,10 @@ export async function openLibrary({ onBlocked } = {}) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(stores, 'readwrite');
       let failure;
+      const fail = (error) => {
+        failure = error;
+        tx.abort();
+      };
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('저장이 취소됐어요.'));
       // The summary holds the same revision without reading the stored page images.
@@ -58,10 +70,9 @@ export async function openLibrary({ onBlocked } = {}) {
               ? '다른 탭에서 문서가 변경됐어요. 수정 내용을 따로 보관한 뒤 새로고침해 주세요.'
               : '다른 탭에서 문서가 삭제됐어요. 수정 내용을 따로 보관한 뒤 새로고침해 주세요.');
           }
-          enqueue(tx);
+          enqueue(tx, current, fail);
         } catch (error) {
-          failure = error;
-          tx.abort();
+          fail(error);
         }
       };
     });
@@ -70,9 +81,23 @@ export async function openLibrary({ onBlocked } = {}) {
   return {
     list: () => result(db.transaction('summaries').objectStore('summaries').getAll()),
     async get(id) {
-      const doc = await read('documents', id);
-      if (doc) doc.revision ??= 0;
-      return doc;
+      const tx = db.transaction(['documents', 'summaries']);
+      const docs = tx.objectStore('documents');
+      const [doc, tail, summary] = await Promise.all([
+        result(docs.get(id)),
+        result(docs.get(tailKey(id))),
+        result(tx.objectStore('summaries').get(id)),
+      ]);
+      if (!doc) return undefined;
+      const pageRecords = tail?.pageIds?.length
+        ? await Promise.all(tail.pageIds.map((pageId) => result(docs.get(pageKey(id, pageId)))))
+        : [];
+      const pages = pageRecords.length
+        ? [...doc.pages, ...pageRecords.filter(Boolean).map((record) => record.page)]
+        : doc.pages;
+      const revision = summary?.revision ?? tail?.revision ?? doc.revision ?? 0;
+      const updatedAt = Math.max(doc.updatedAt ?? 0, tail?.updatedAt ?? 0, summary?.updatedAt ?? 0);
+      return { ...doc, pages, updatedAt, revision };
     },
     source: (id) => read('sources', id),
     async save(doc, { source, removedSources = [] } = {}) {
@@ -80,20 +105,86 @@ export async function openLibrary({ onBlocked } = {}) {
       const summary = summarize(next);
       const stores = ['documents', 'summaries'];
       if (source || removedSources.length) stores.push('sources');
-      await write(stores, doc, (tx) => {
-        tx.objectStore('documents').put(next);
-        tx.objectStore('summaries').put(summary);
-        if (stores.length === 3) {
-          const originals = tx.objectStore('sources');
-          if (source) originals.put(source);
-          for (const id of removedSources) originals.delete(id);
-        }
+      await write(stores, doc, (tx, _current, fail) => {
+        const docs = tx.objectStore('documents');
+        const tailReq = docs.get(tailKey(doc.id));
+        tailReq.onsuccess = () => {
+          try {
+            const tail = tailReq.result;
+            if (tail) {
+              docs.delete(tailKey(doc.id));
+              for (const pid of tail.pageIds) docs.delete(pageKey(doc.id, pid));
+            }
+            docs.put(next);
+            tx.objectStore('summaries').put(summary);
+            if (stores.length === 3) {
+              const originals = tx.objectStore('sources');
+              if (source) originals.put(source);
+              for (const id of removedSources) originals.delete(id);
+            }
+          } catch (error) {
+            fail(error);
+          }
+        };
       });
       return { doc: next, summary };
     },
+    async appendPages(doc, pages, { source } = {}) {
+      const updatedAt = doc.updatedAt ?? Date.now();
+      const nextRevision = (doc.revision ?? 0) + 1;
+      const stores = ['documents', 'summaries'];
+      if (source) stores.push('sources');
+      let summary;
+      await write(stores, doc, (tx, current, fail) => {
+        const docs = tx.objectStore('documents');
+        const ocrTexts = current ? [...current.ocrTexts] : [];
+        for (const page of pages) if (page.ocr?.text) ocrTexts.push(page.ocr.text);
+        summary = {
+          id: doc.id,
+          title: doc.title,
+          updatedAt,
+          pageCount: (current?.pageCount ?? 0) + pages.length,
+          cover: current?.cover ?? pages[0]?.image ?? null,
+          ocrTexts,
+          revision: nextRevision,
+        };
+        const newPageIds = pages.map((page) => page.id);
+        const putTailAndPages = (pageIds) => {
+          docs.put({ id: tailKey(doc.id), pageIds, updatedAt, revision: nextRevision });
+          for (const page of pages) docs.put({ id: pageKey(doc.id, page.id), page });
+          tx.objectStore('summaries').put(summary);
+          if (source) tx.objectStore('sources').put(source);
+        };
+        if (!current) {
+          docs.put({
+            id: doc.id,
+            title: doc.title,
+            createdAt: doc.createdAt ?? updatedAt,
+            updatedAt,
+            revision: nextRevision,
+            pages: [],
+          });
+          putTailAndPages(newPageIds);
+          return;
+        }
+        const tailReq = docs.get(tailKey(doc.id));
+        tailReq.onsuccess = () => {
+          try {
+            const tail = tailReq.result;
+            putTailAndPages(tail ? tail.pageIds.concat(newPageIds) : newPageIds);
+          } catch (error) {
+            fail(error);
+          }
+        };
+      });
+      return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
+    },
     remove(doc) {
       return write(['documents', 'summaries', 'sources'], doc, (tx) => {
-        tx.objectStore('documents').delete(doc.id);
+        const docs = tx.objectStore('documents');
+        docs.delete(doc.id);
+        docs.delete(tailKey(doc.id));
+        for (const page of doc.pages) docs.delete(pageKey(doc.id, page.id));
         tx.objectStore('summaries').delete(doc.id);
         const originals = tx.objectStore('sources');
         for (const id of new Set(doc.pages.map((page) => page.sourceId))) originals.delete(id);

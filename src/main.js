@@ -104,6 +104,12 @@ async function saveDoc(doc, options) {
   return next;
 }
 
+async function appendDoc(doc, pages, options) {
+  const { doc: next, summary } = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
+  summaries.set(next.id, summary);
+  return next;
+}
+
 function newTitle(blob) {
   const filename = blob.name?.replace(/\.[^.]+$/, '').trim().slice(0, 120);
   return filename || `스캔 ${dateFormat.format(Date.now())}`;
@@ -112,6 +118,7 @@ function newTitle(blob) {
 function scan(doc, importOnly) {
   let target = doc;
   let newest;
+  const added = [];
   openScanner({ importOnly, async append(blob, { mode, pixels, corners }) {
     const raw = pixels ?? await decodeImage(blob);
     try {
@@ -124,14 +131,20 @@ function scan(doc, importOnly) {
         id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
       })));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
-      target = await saveDoc({ ...receiving, pages: [...receiving.pages, ...pages] }, { source });
+      target = await appendDoc(receiving, pages, { source });
+      added.push(...pages);
       newest = pages[0].id;
       return pages.length;
     } finally {
       if (!pixels) raw.close?.();
     }
   }, onFinish(count) {
-    if (count) { go(target, newest); toast(`${count}장을 보관함에 저장했어요.`); }
+    if (count) {
+      const next = { ...target, pages: [...(doc?.pages ?? []), ...added] };
+      if (activeDoc?.id === next.id) activeDoc = next;
+      go(next, newest);
+      toast(`${count}장을 보관함에 저장했어요.`);
+    }
   } });
 }
 
