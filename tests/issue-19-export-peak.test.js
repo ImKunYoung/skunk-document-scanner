@@ -30,7 +30,7 @@ const { exportDocument } = await import('../src/output.js');
 
 const JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/9k=';
 const jpeg = Uint8Array.from(Buffer.from(JPEG_BASE64, 'base64'));
-const TOO_LARGE = '한 번에 내보내기에는 문서가 너무 커요. 페이지를 나눠 내보내거나 JPG로 저장해 주세요.';
+const TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
 
 function jpegBlob() {
   return new Blob([jpeg], { type: 'image/jpeg' });
@@ -46,17 +46,21 @@ test('multi-page jpg keeps one arrayBuffer in flight and reports progress before
   const releases = [];
   const pages = [0, 1, 2].map((index) => page({
     size: jpeg.byteLength,
-    arrayBuffer() {
-      inflight += 1;
-      maxInflight = Math.max(maxInflight, inflight);
-      return new Promise((resolve) => {
-        releases.push(() => {
-          inflight -= 1;
-          const copy = jpeg.slice();
-          copy[copy.length - 1] = index;
-          resolve(copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength));
-        });
-      });
+    slice(start, end) {
+      return {
+        arrayBuffer() {
+          inflight += 1;
+          maxInflight = Math.max(maxInflight, inflight);
+          return new Promise((resolve) => {
+            releases.push(() => {
+              inflight -= 1;
+              const copy = jpeg.slice(start, end);
+              if (end === jpeg.byteLength) copy[copy.length - 1] = index;
+              resolve(copy.buffer);
+            });
+          });
+        },
+      };
     },
   }));
   const progress = [];
@@ -114,11 +118,15 @@ test('multi-page jpg snapshots each chunk as a blob part instead of retaining th
   const retained = [];
   const pages = [0, 1].map((index) => page({
     size: jpeg.byteLength,
-    arrayBuffer: async () => {
-      const copy = jpeg.slice();
-      copy[copy.length - 1] = index;
-      retained.push(copy);
-      return copy.buffer;
+    slice(start, end) {
+      return {
+        arrayBuffer: async () => {
+          const copy = jpeg.slice(start, end);
+          if (end === jpeg.byteLength) copy[copy.length - 1] = index;
+          retained.push(copy);
+          return copy.buffer;
+        },
+      };
     },
   }));
   const exported = await exportDocument({ title: '스냅샷', pages }, 'jpg', ({ completed }) => {

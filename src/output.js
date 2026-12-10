@@ -370,7 +370,7 @@ function hasNonSpaceCharacter(text) {
 const PDF_EXPORT_BYTE_LIMIT = 96 * 1024 * 1024;
 const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
 const JPG_ENTRY_CHUNK_BYTES = 1024 * 1024;
-const PDF_TOO_LARGE = '한 번에 내보내기에는 문서가 너무 커요. 페이지를 나눠 내보내거나 JPG로 저장해 주세요.';
+const PDF_TOO_LARGE = '한 번에 PDF로 내보내기에는 문서가 너무 커요. JPG로 저장해 주세요.';
 
 function assertPdfExportSize(pages) {
   let total = 0;
@@ -555,8 +555,6 @@ export async function exportDocument(doc, format, onProgress) {
     const digits = Math.max(3, String(doc.pages.length).length);
     const chunks = [];
     let zipError;
-    // fflate hands the same Uint8Array reference to this callback, so wrapping
-    // each chunk in a Blob snapshots it and lets the page buffer be released.
     const archive = new Zip((error, data) => {
       if (error) {
         zipError = error;
@@ -568,18 +566,14 @@ export async function exportDocument(doc, format, onProgress) {
       const number = String(index + 1).padStart(digits, '0');
       const entry = new ZipPassThrough(`${basename}-${number}.jpg`);
       archive.add(entry);
-      if (typeof page.image.slice === 'function' && Number.isFinite(page.image.size)) {
-        if (page.image.size === 0) {
-          entry.push(new Uint8Array(0), true);
-        } else {
-          for (let offset = 0; offset < page.image.size; offset += JPG_ENTRY_CHUNK_BYTES) {
-            const end = Math.min(page.image.size, offset + JPG_ENTRY_CHUNK_BYTES);
-            entry.push(new Uint8Array(await page.image.slice(offset, end).arrayBuffer()), end >= page.image.size);
-            if (zipError) throw zipError;
-          }
-        }
+      if (page.image.size === 0) {
+        entry.push(new Uint8Array(0), true);
       } else {
-        entry.push(new Uint8Array(await page.image.arrayBuffer()), true);
+        for (let offset = 0; offset < page.image.size; offset += JPG_ENTRY_CHUNK_BYTES) {
+          const end = Math.min(page.image.size, offset + JPG_ENTRY_CHUNK_BYTES);
+          entry.push(new Uint8Array(await page.image.slice(offset, end).arrayBuffer()), end >= page.image.size);
+          if (zipError) throw zipError;
+        }
       }
       if (zipError) throw zipError;
       onProgress?.({ completed: index + 1, total: doc.pages.length });
