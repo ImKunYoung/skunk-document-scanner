@@ -81,7 +81,13 @@ function createIndexedDbMock() {
             get: (key) => schedule(() => map.get(key)),
             getAll: () => schedule(() => Array.from(map.values())),
             put: (value) => schedule(() => {
-              puts.push({ store: name, key: value.id, pagesLength: value.pages?.length ?? 0 });
+              puts.push({
+                store: name,
+                key: value.id,
+                pagesLength: value.pages?.length ?? 0,
+                pageIds: value.pageIds?.length ?? 0,
+                jsonLength: JSON.stringify(value).length,
+              });
               map.set(value.id, structuredClone(value));
               return value.id;
             }),
@@ -103,6 +109,14 @@ function createIndexedDbMock() {
   };
 
   return { fakeIndexedDb, puts, stores };
+}
+
+function orderKey(docId, seq) {
+  return `${docId}\0ord\0${String(seq).padStart(8, '0')}`;
+}
+
+function tailPut(entries) {
+  return entries.find((entry) => entry.store === 'documents' && String(entry.key).endsWith('\0tail'));
 }
 
 function makePage(index, ocrText = null) {
@@ -183,6 +197,32 @@ test('appendPages updates documents and summaries incrementally without iteratin
   assert.equal(smallPuts.length, largePuts.length);
   assert.equal(largePuts.filter((entry) => entry.store === 'documents').length, 2);
   assert.equal(largePuts.every((entry) => entry.pagesLength === 0), true);
+  assert.equal(tailPut(smallPuts).pageIds, 0);
+  assert.equal(tailPut(largePuts).pageIds, 0);
+  assert.equal(tailPut(smallPuts).jsonLength, tailPut(largePuts).jsonLength);
+  assert.equal(stores.get('documents').get('doc-large\0tail').pageIds, undefined);
+
+  let cursor = smallAppend.doc;
+  let previousTailLength = tailPut(smallPuts).jsonLength;
+  for (let n = 0; n < 25; n += 1) {
+    const appended = await library.appendPages(cursor, [makePage(500 + n)]);
+    const batch = puts.splice(0, puts.length);
+    const tail = tailPut(batch);
+    assert.equal(batch.filter((entry) => entry.store === 'documents').length, 2);
+    assert.equal(tail.pageIds, 0);
+    assert.ok(tail.jsonLength <= previousTailLength + 1);
+    previousTailLength = tail.jsonLength;
+    cursor = appended.doc;
+  }
+  const grown = await library.get('doc-small');
+  assert.equal(grown.pages.length, 27);
+  assert.equal(grown.pages[0].id, 'page-1');
+  assert.equal(grown.pages[1].id, 'page-2');
+  assert.equal(grown.pages[26].id, 'page-524');
+  await library.remove(grown);
+  assert.equal(await library.get('doc-small'), undefined);
+  assert.equal(stores.get('documents').has('doc-small\0tail'), false);
+  assert.equal(stores.get('documents').has(orderKey('doc-small', 0)), false);
 
   assert.equal(smallAppend.summary.pageCount, 2);
   assert.equal(largeAppend.summary.pageCount, 81);
@@ -215,10 +255,61 @@ test('appendPages updates documents and summaries incrementally without iteratin
   const { doc: resaved } = await library.save({ ...loaded, title: '이름 바꾼 큰 문서' });
   assert.equal(resaved.pages.length, 83);
   assert.equal(stores.get('documents').has('doc-large\0tail'), false);
+  assert.equal(stores.get('documents').has(orderKey('doc-large', 0)), false);
   assert.equal(stores.get('documents').has('doc-large\0page\0page-81'), false);
 
   await library.remove(resaved);
   assert.equal(await library.get('doc-large'), undefined);
+});
+
+test('appendPages migrates a legacy pageIds tail once and keeps later appends fixed-size', async (t) => {
+  const previousIndexedDb = globalThis.indexedDB;
+  const { fakeIndexedDb, puts, stores } = createIndexedDbMock();
+  globalThis.indexedDB = fakeIndexedDb;
+  t.after(() => {
+    globalThis.indexedDB = previousIndexedDb;
+  });
+
+  const documents = stores.get('documents');
+  const summaries = stores.get('summaries');
+  documents.set('legacy', {
+    id: 'legacy', title: '이전 형식', createdAt: 1, updatedAt: 1, revision: 1, pages: [makePage(1)],
+  });
+  documents.set('legacy\0tail', {
+    id: 'legacy\0tail', pageIds: ['page-2', 'page-3'], updatedAt: 1, revision: 1,
+  });
+  documents.set('legacy\0page\0page-2', { id: 'legacy\0page\0page-2', page: makePage(2, '둘째') });
+  documents.set('legacy\0page\0page-3', { id: 'legacy\0page\0page-3', page: makePage(3) });
+  summaries.set('legacy', {
+    id: 'legacy', title: '이전 형식', updatedAt: 1, pageCount: 3, cover: makePage(1).image, ocrTexts: ['둘째'], revision: 1,
+  });
+
+  const library = await openLibrary();
+  const loaded = await library.get('legacy');
+  assert.deepEqual(loaded.pages.map((page) => page.id), ['page-1', 'page-2', 'page-3']);
+
+  puts.length = 0;
+  const appended = await library.appendPages(loaded, [makePage(4, '넷째')]);
+  const tail = tailPut(puts);
+  assert.equal(tail.pageIds, 0);
+  assert.equal(documents.has('legacy\0page\0page-2'), false);
+  assert.equal(documents.has('legacy\0page\0page-3'), false);
+  assert.equal(documents.get(orderKey('legacy', 0)).page.id, 'page-2');
+  assert.equal(documents.get(orderKey('legacy', 1)).page.id, 'page-3');
+  assert.equal(documents.get(orderKey('legacy', 2)).page.id, 'page-4');
+  assert.equal(documents.get('legacy\0tail').pageIds, undefined);
+  assert.equal(documents.get('legacy\0tail').count, 3);
+  assert.deepEqual(appended.summary.ocrTexts, ['둘째', '넷째']);
+
+  const migrated = await library.get('legacy');
+  assert.deepEqual(migrated.pages.map((page) => page.id), ['page-1', 'page-2', 'page-3', 'page-4']);
+
+  puts.length = 0;
+  await library.appendPages(appended.doc, [makePage(5)]);
+  const followUp = puts.splice(0, puts.length);
+  assert.equal(followUp.filter((entry) => entry.store === 'documents').length, 2);
+  assert.equal(tailPut(followUp).pageIds, 0);
+  assert.equal((await library.get('legacy')).pages.at(-1).id, 'page-5');
 });
 
 test('multi-file and book-spread import persists incrementally with constant per-file DB writes', { timeout: 30_000 }, async (t) => {

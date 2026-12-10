@@ -6,6 +6,17 @@ function pageKey(docId, pageId) {
   return `${docId}\0page\0${pageId}`;
 }
 
+function orderKey(docId, seq) {
+  return `${docId}\0ord\0${String(seq).padStart(8, '0')}`;
+}
+
+function deleteIncremental(docs, docId, tail) {
+  if (!tail) return;
+  for (let seq = 0; seq < (tail.count ?? 0); seq += 1) docs.delete(orderKey(docId, seq));
+  for (const pageId of tail.pageIds ?? []) docs.delete(pageKey(docId, pageId));
+  docs.delete(tailKey(docId));
+}
+
 function result(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -89,9 +100,10 @@ export async function openLibrary({ onBlocked } = {}) {
         result(tx.objectStore('summaries').get(id)),
       ]);
       if (!doc) return undefined;
-      const pageRecords = tail?.pageIds?.length
-        ? await Promise.all(tail.pageIds.map((pageId) => result(docs.get(pageKey(id, pageId)))))
-        : [];
+      const requests = [];
+      for (const pageId of tail?.pageIds ?? []) requests.push(result(docs.get(pageKey(id, pageId))));
+      for (let seq = 0; seq < (tail?.count ?? 0); seq += 1) requests.push(result(docs.get(orderKey(id, seq))));
+      const pageRecords = requests.length ? await Promise.all(requests) : [];
       const pages = pageRecords.length
         ? [...doc.pages, ...pageRecords.filter(Boolean).map((record) => record.page)]
         : doc.pages;
@@ -110,11 +122,7 @@ export async function openLibrary({ onBlocked } = {}) {
         const tailReq = docs.get(tailKey(doc.id));
         tailReq.onsuccess = () => {
           try {
-            const tail = tailReq.result;
-            if (tail) {
-              docs.delete(tailKey(doc.id));
-              for (const pid of tail.pageIds) docs.delete(pageKey(doc.id, pid));
-            }
+            deleteIncremental(docs, doc.id, tailReq.result);
             docs.put(next);
             tx.objectStore('summaries').put(summary);
             if (stores.length === 3) {
@@ -148,12 +156,38 @@ export async function openLibrary({ onBlocked } = {}) {
           ocrTexts,
           revision: nextRevision,
         };
-        const newPageIds = pages.map((page) => page.id);
-        const putTailAndPages = (pageIds) => {
-          docs.put({ id: tailKey(doc.id), pageIds, updatedAt, revision: nextRevision });
-          for (const page of pages) docs.put({ id: pageKey(doc.id, page.id), page });
+        // Tail keeps only a count. Each new page is its own ordered record,
+        // so an append rewrites a fixed-size index instead of every page id.
+        const putIncremental = (start) => {
+          docs.put({ id: tailKey(doc.id), count: start + pages.length, updatedAt, revision: nextRevision });
+          pages.forEach((page, index) => docs.put({ id: orderKey(doc.id, start + index), page }));
           tx.objectStore('summaries').put(summary);
           if (source) tx.objectStore('sources').put(source);
+        };
+        const appendFrom = (tail) => {
+          const start = tail?.count ?? 0;
+          const legacyIds = tail?.pageIds ?? [];
+          if (legacyIds.length === 0) {
+            putIncremental(start);
+            return;
+          }
+          // The previous commit on this branch stored every page id on the tail.
+          // Move those records once so later appends do not rewrite the list.
+          let remaining = legacyIds.length;
+          legacyIds.forEach((pageId, index) => {
+            const req = docs.get(pageKey(doc.id, pageId));
+            req.onsuccess = () => {
+              try {
+                const record = req.result;
+                if (record?.page) docs.put({ id: orderKey(doc.id, start + index), page: record.page });
+                docs.delete(pageKey(doc.id, pageId));
+                remaining -= 1;
+                if (remaining === 0) putIncremental(start + legacyIds.length);
+              } catch (error) {
+                fail(error);
+              }
+            };
+          });
         };
         if (!current) {
           docs.put({
@@ -164,14 +198,13 @@ export async function openLibrary({ onBlocked } = {}) {
             revision: nextRevision,
             pages: [],
           });
-          putTailAndPages(newPageIds);
+          putIncremental(0);
           return;
         }
         const tailReq = docs.get(tailKey(doc.id));
         tailReq.onsuccess = () => {
           try {
-            const tail = tailReq.result;
-            putTailAndPages(tail ? tail.pageIds.concat(newPageIds) : newPageIds);
+            appendFrom(tailReq.result);
           } catch (error) {
             fail(error);
           }
@@ -180,14 +213,21 @@ export async function openLibrary({ onBlocked } = {}) {
       return { doc: { ...doc, updatedAt, revision: nextRevision }, summary };
     },
     remove(doc) {
-      return write(['documents', 'summaries', 'sources'], doc, (tx) => {
+      return write(['documents', 'summaries', 'sources'], doc, (tx, _current, fail) => {
         const docs = tx.objectStore('documents');
-        docs.delete(doc.id);
-        docs.delete(tailKey(doc.id));
-        for (const page of doc.pages) docs.delete(pageKey(doc.id, page.id));
-        tx.objectStore('summaries').delete(doc.id);
-        const originals = tx.objectStore('sources');
-        for (const id of new Set(doc.pages.map((page) => page.sourceId))) originals.delete(id);
+        const tailReq = docs.get(tailKey(doc.id));
+        tailReq.onsuccess = () => {
+          try {
+            deleteIncremental(docs, doc.id, tailReq.result);
+            docs.delete(doc.id);
+            for (const page of doc.pages) docs.delete(pageKey(doc.id, page.id));
+            tx.objectStore('summaries').delete(doc.id);
+            const originals = tx.objectStore('sources');
+            for (const id of new Set(doc.pages.map((page) => page.sourceId))) originals.delete(id);
+          } catch (error) {
+            fail(error);
+          }
+        };
       });
     },
   };
