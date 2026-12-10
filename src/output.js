@@ -172,13 +172,128 @@ function ocrText(page) {
   return page.ocr?.text?.trim() ?? '';
 }
 
+function editedLineKey(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function lineBox(line) {
+  const box = line?.box;
+  if (!box) return undefined;
+  const { x0, y0, x1, y1 } = box;
+  if (![x0, y0, x1, y1].every((value) => Number.isFinite(value))) return undefined;
+  return box;
+}
+
+function splitEditedText(nextText) {
+  const text = String(nextText ?? '').trim();
+  if (!text) return [];
+  return text.split(/\r\n?|\n/);
+}
+
+function matchEditedLines(previous, next) {
+  const rows = previous.length;
+  const cols = next.length;
+  const scores = Array.from({ length: rows + 1 }, () => new Uint16Array(cols + 1));
+  for (let i = rows - 1; i >= 0; i--) {
+    const key = editedLineKey(previous[i].text);
+    for (let j = cols - 1; j >= 0; j--) {
+      if (key && key === editedLineKey(next[j])) scores[i][j] = scores[i + 1][j + 1] + 1;
+      else scores[i][j] = Math.max(scores[i + 1][j], scores[i][j + 1]);
+    }
+  }
+  const matches = [];
+  let i = 0;
+  let j = 0;
+  while (i < rows && j < cols) {
+    const key = editedLineKey(previous[i].text);
+    if (key && key === editedLineKey(next[j])) {
+      matches.push([i, j]);
+      i += 1;
+      j += 1;
+    } else if (scores[i + 1][j] >= scores[i][j + 1]) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return matches;
+}
+
+function positionedLines(lines) {
+  return lines.some((line) => line.box);
+}
+
+export function alignEditedLines(previousLines, nextText) {
+  const next = splitEditedText(nextText);
+  if (!next.length) return { lines: [], positioned: false };
+  const previous = (Array.isArray(previousLines) ? previousLines : []).map((line) => ({
+    text: line?.text ?? '',
+    box: lineBox(line),
+  }));
+  if (!previous.some((line) => line.box)) {
+    return { lines: next.map((text) => ({ text })), positioned: false };
+  }
+  if (previous.length === next.length) {
+    const lines = next.map((text, index) => {
+      const box = previous[index].box;
+      return box ? { text, box } : { text };
+    });
+    return { lines, positioned: positionedLines(lines) };
+  }
+  const matches = matchEditedLines(previous, next);
+  const lines = next.map((text) => ({ text }));
+  const anchors = [[-1, -1], ...matches, [previous.length, next.length]];
+  let unchanged = 0;
+  let substitutions = 0;
+  let rewritten = 0;
+  for (let anchor = 0; anchor < anchors.length - 1; anchor++) {
+    const [startPrev, startNext] = anchors[anchor];
+    const [endPrev, endNext] = anchors[anchor + 1];
+    const prevGap = endPrev - startPrev - 1;
+    const nextGap = endNext - startNext - 1;
+    if (prevGap === 1 && nextGap === 1) {
+      const box = previous[startPrev + 1].box;
+      if (box) lines[startNext + 1].box = box;
+      substitutions += 1;
+    } else if (prevGap > 0 && nextGap > 0) {
+      rewritten += nextGap;
+    }
+    if (endPrev < previous.length && endNext < next.length) {
+      const box = previous[endPrev].box;
+      if (box) lines[endNext].box = box;
+      unchanged += 1;
+    }
+  }
+  if (unchanged + substitutions === 0 || rewritten > unchanged) {
+    return { lines: next.map((text) => ({ text })), positioned: false };
+  }
+  return { lines, positioned: positionedLines(lines) };
+}
+
+export function pdfSearchLinePlacement({
+  imageX, imageY, width, height, sourceWidth, sourceHeight, index, lineCount, box,
+}) {
+  const xScale = width / sourceWidth;
+  const yScale = height / sourceHeight;
+  const spacing = Math.min(18, height / (lineCount + 1));
+  const x = imageX + (box ? box.x0 * xScale : width * 0.05);
+  const y = imageY + height - (box ? box.y1 * yScale : spacing * (index + 1));
+  const boxWidth = box ? (box.x1 - box.x0) * xScale : width * 0.9;
+  const boxHeight = box ? (box.y1 - box.y0) * yScale : spacing * 0.8;
+  return { x, y, boxWidth, boxHeight, spacing };
+}
+
 function searchLines(page) {
   const text = ocrText(page);
   if (!text) return [];
-  const lines = page.ocr.lines;
+  const lines = Array.isArray(page.ocr?.lines) ? page.ocr.lines : [];
   const normalize = (value) => value.replace(/\s+/g, ' ').trim();
-  // Text edits take precedence over the original spatial information.
-  if (lines.length && normalize(lines.map((line) => line.text).join(' ')) === normalize(text)) return lines;
+  if (lines.length && normalize(lines.map((line) => line.text ?? '').join(' ')) === normalize(text)) {
+    return lines.map((line) => {
+      const box = lineBox(line);
+      return box ? { text: line.text, box } : { text: line.text };
+    });
+  }
   return text.split(/\r\n?|\n/).map((line) => ({ text: line }));
 }
 
@@ -263,9 +378,6 @@ async function makePdf(doc, fitA4) {
       }
       return supportsSymbol;
     };
-    const xScale = width / source.width;
-    const yScale = height / source.height;
-    const spacing = Math.min(18, height / (lines.length + 1));
     const preparedLines = [];
     let pageHasSupportedRuns = false;
     for (const [index, { text, box }] of lines.entries()) {
@@ -306,10 +418,14 @@ async function makePdf(doc, fitA4) {
     if (!pageHasSupportedRuns) continue;
     page.pushOperators(pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible), endText());
     for (const { index, box, runs } of preparedLines) {
-      const x = imageX + (box ? box.x0 * xScale : width * 0.05);
-      const y = imageY + height - (box ? box.y1 * yScale : spacing * (index + 1));
-      const boxWidth = box ? (box.x1 - box.x0) * xScale : width * 0.9;
-      const boxHeight = box ? (box.y1 - box.y0) * yScale : spacing * 0.8;
+      const { x, y, boxWidth, boxHeight } = pdfSearchLinePlacement({
+        imageX, imageY, width, height,
+        sourceWidth: source.width,
+        sourceHeight: source.height,
+        index,
+        lineCount: lines.length,
+        box,
+      });
       let lineWidth = 0;
       for (const run of runs) {
         if (run.type === 'primary') lineWidth += font.widthOfTextAtSize(run.text, 1);

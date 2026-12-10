@@ -1,0 +1,283 @@
+import assert from 'node:assert/strict';
+import { inflateSync } from 'node:zlib';
+import * as nodeModule from 'node:module';
+import test from 'node:test';
+import { PageSizes } from 'pdf-lib';
+import { extractText, getDocumentProxy } from 'unpdf';
+
+const assetResolve = (specifier, context, nextResolve) => {
+  const query = specifier.indexOf('?');
+  if (query === -1) return nextResolve(specifier, context);
+  const resolved = nextResolve(specifier.slice(0, query), context);
+  return {
+    shortCircuit: true,
+    format: 'module',
+    url: `data:text/javascript,${encodeURIComponent(`export default ${JSON.stringify(resolved.url)}`)}`,
+  };
+};
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({ resolve: assetResolve });
+} else {
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const dir = await mkdtemp(join(tmpdir(), 'issue-20-'));
+  const file = join(dir, 'hooks.mjs');
+  await writeFile(file, `export function resolve(specifier, context, nextResolve) {\n  const query = specifier.indexOf('?');\n  if (query === -1) return nextResolve(specifier, context);\n  const resolved = nextResolve(specifier.slice(0, query), context);\n  return { shortCircuit: true, format: 'module', url: 'data:text/javascript,' + encodeURIComponent('export default ' + JSON.stringify(resolved.url)) };\n}\n`);
+  await nodeModule.register(pathToFileURL(file));
+}
+
+const nativeFetch = globalThis.fetch.bind(globalThis);
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  if (url.startsWith('file:')) {
+    const { readFile } = await import('node:fs/promises');
+    const { fileURLToPath } = await import('node:url');
+    return new Response(await readFile(fileURLToPath(url)));
+  }
+  return nativeFetch(input, init);
+};
+
+const { alignEditedLines, exportDocument, pdfSearchLinePlacement } = await import('../src/output.js');
+
+const sourceWidth = 48;
+const sourceHeight = 900;
+
+function minimalJpeg(width, height) {
+  return Uint8Array.from([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x01, 0x01, 0x11, 0x00,
+    0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+    0x00,
+    0xff, 0xd9,
+  ]);
+}
+
+function pageImage() {
+  return new Blob([minimalJpeg(sourceWidth, sourceHeight)], { type: 'image/jpeg' });
+}
+
+
+function textYs(pdfBytes) {
+  const src = Buffer.from(pdfBytes);
+  const ys = [];
+  let cursor = 0;
+  while (cursor < src.length) {
+    const start = src.indexOf('stream', cursor);
+    if (start < 0) break;
+    let dataStart = start + 6;
+    if (src[dataStart] === 0x0d) dataStart += 1;
+    if (src[dataStart] === 0x0a) dataStart += 1;
+    const end = src.indexOf('endstream', dataStart);
+    if (end < 0) break;
+    let dataEnd = end;
+    if (src[dataEnd - 1] === 0x0a) dataEnd -= 1;
+    if (src[dataEnd - 1] === 0x0d) dataEnd -= 1;
+    const slice = src.subarray(dataStart, dataEnd);
+    let text = '';
+    try {
+      text = inflateSync(slice).toString('latin1');
+    } catch {
+      text = slice.toString('latin1');
+    }
+    if (text.includes('Tj') || text.includes('TJ')) {
+      for (const match of text.matchAll(/([0-9.]+)\s+([0-9.]+)\s+Tm/g)) ys.push(Number(match[2]));
+    }
+    cursor = end + 9;
+  }
+  return ys;
+}
+
+function fittedGeometry(format) {
+  if (format === 'pdf-original') {
+    return { imageX: 0, imageY: 0, width: sourceWidth, height: sourceHeight };
+  }
+  const [pageWidth, pageHeight] = PageSizes.A4;
+  const scale = Math.min(pageWidth / sourceWidth, pageHeight / sourceHeight);
+  const width = sourceWidth * scale;
+  const height = sourceHeight * scale;
+  return {
+    imageX: (pageWidth - width) / 2,
+    imageY: (pageHeight - height) / 2,
+    width,
+    height,
+  };
+}
+
+test('one-line substitution keeps the other boxes, including a bottom line', () => {
+  const top = { x0: 4, y0: 12, x1: 40, y1: 48 };
+  const middle = { x0: 4, y0: 400, x1: 40, y1: 440 };
+  const bottom = { x0: 4, y0: 840, x1: 44, y1: 890 };
+  const previous = [
+    { text: '첫째 줄', box: top },
+    { text: '둘째 줄', box: middle },
+    { text: '밑줄 원문', box: bottom },
+  ];
+  const aligned = alignEditedLines(previous, '첫째 줄\n둘째 줄X\n밑줄 원문');
+  assert.equal(aligned.positioned, true);
+  assert.equal(aligned.lines[0].text, '첫째 줄');
+  assert.equal(aligned.lines[1].text, '둘째 줄X');
+  assert.equal(aligned.lines[2].text, '밑줄 원문');
+  assert.equal(aligned.lines[0].box, top);
+  assert.equal(aligned.lines[1].box, middle);
+  assert.equal(aligned.lines[2].box, bottom);
+  assert.deepEqual(aligned.lines[0].box, { x0: 4, y0: 12, x1: 40, y1: 48 });
+  assert.deepEqual(aligned.lines[2].box, { x0: 4, y0: 840, x1: 44, y1: 890 });
+
+  const whitespace = alignEditedLines(previous, '첫째 줄\n  둘째 줄  \n밑줄 원문');
+  assert.equal(whitespace.positioned, true);
+  assert.equal(whitespace.lines[1].box, middle);
+  assert.equal(whitespace.lines[1].text, '  둘째 줄  ');
+});
+
+test('an inserted line stays unboxed while unchanged lines keep their boxes', () => {
+  const top = { x0: 1, y0: 10, x1: 20, y1: 30 };
+  const bottom = { x0: 1, y0: 840, x1: 20, y1: 880 };
+  const aligned = alignEditedLines([
+    { text: '위', box: top },
+    { text: '아래', box: bottom },
+  ], '위\n사이\n아래');
+  assert.equal(aligned.positioned, true);
+  assert.equal(aligned.lines[0].box, top);
+  assert.equal(aligned.lines[1].box, undefined);
+  assert.equal(aligned.lines[1].text, '사이');
+  assert.equal(aligned.lines[2].box, bottom);
+});
+
+test('a full rewrite drops boxes but keeps the edited text for export', async () => {
+  const previous = [
+    { text: 'alpha', box: { x0: 1, y0: 10, x1: 20, y1: 30 } },
+    { text: 'beta', box: { x0: 1, y0: 400, x1: 20, y1: 430 } },
+    { text: 'gamma', box: { x0: 1, y0: 840, x1: 20, y1: 890 } },
+  ];
+  const next = '완전히 새로 쓴 문장\n두번째 새 줄\n세번째 새 줄\n한글추가';
+  const aligned = alignEditedLines(previous, next);
+  assert.equal(aligned.positioned, false);
+  assert.deepEqual(aligned.lines.map((line) => line.text), next.split('\n'));
+  assert.equal(aligned.lines.some((line) => line.box), false);
+
+  const doc = {
+    title: '교정',
+    pages: [{
+      width: sourceWidth,
+      height: sourceHeight,
+      image: pageImage(),
+      ocr: { text: next, lines: aligned.lines, edited: true },
+    }],
+  };
+  const exported = await exportDocument(doc, 'pdf-original');
+  const bytes = new Uint8Array(await exported.blob.arrayBuffer());
+  const proxy = await getDocumentProxy(bytes.slice());
+  assert.equal(proxy.numPages, 1);
+  const extracted = await extractText(bytes.slice(), { mergePages: true });
+  assert.match(extracted.text, /완전히 새로 쓴 문장/);
+  assert.match(extracted.text, /한글추가/);
+  assert.doesNotMatch(extracted.text, /&[a-z]+;|&#\d+;/);
+});
+
+test('corrected bottom-line text stays on its box in A4 and original-size PDFs', async () => {
+  const top = { x0: 4, y0: 12, x1: 40, y1: 48 };
+  const middle = { x0: 4, y0: 400, x1: 40, y1: 440 };
+  const bottom = { x0: 4, y0: 840, x1: 44, y1: 890 };
+  const previous = [
+    { text: 'TOPLINE', box: top },
+    { text: 'MIDLINE', box: middle },
+    { text: 'OLDBOTTOM', box: bottom },
+  ];
+  const next = 'TOPLINE\nMIDLINE\nBOTTOMTOKEN 한글';
+  const aligned = alignEditedLines(previous, next);
+  assert.equal(aligned.positioned, true);
+  assert.equal(aligned.lines[2].box, bottom);
+  assert.equal(aligned.lines[0].box, top);
+  assert.equal(aligned.lines[2].text, 'BOTTOMTOKEN 한글');
+  assert.doesNotMatch(aligned.lines[2].text, /&[a-z]+;|&#/);
+
+  for (const format of ['pdf', 'pdf-original']) {
+    const doc = {
+      title: '교정',
+      pages: [{
+        width: sourceWidth,
+        height: sourceHeight,
+        image: pageImage(),
+        ocr: { text: next, lines: aligned.lines, edited: true },
+      }],
+    };
+    const exported = await exportDocument(doc, format);
+    const bytes = new Uint8Array(await exported.blob.arrayBuffer());
+    const proxy = await getDocumentProxy(bytes.slice());
+    assert.equal(proxy.numPages, 1);
+    const extracted = await extractText(bytes.slice(), { mergePages: true });
+    assert.match(extracted.text, /BOTTOMTOKEN/);
+    assert.match(extracted.text, /한글/);
+    assert.doesNotMatch(extracted.text, /&[a-z]+;|&#\d+;|OLDBOTTOM/);
+
+    const geometry = fittedGeometry(format);
+    const placed = pdfSearchLinePlacement({
+      ...geometry,
+      sourceWidth,
+      sourceHeight,
+      index: 2,
+      lineCount: 3,
+      box: bottom,
+    });
+    const fallback = pdfSearchLinePlacement({
+      ...geometry,
+      sourceWidth,
+      sourceHeight,
+      index: 2,
+      lineCount: 3,
+    });
+    const ys = textYs(bytes);
+    assert.ok(ys.length >= 3, `${format} content stream has text positions`);
+    const nearest = ys.reduce((best, y) => Math.abs(y - placed.y) < Math.abs(best - placed.y) ? y : best);
+    assert.ok(Math.abs(nearest - placed.y) < 1, `${format} bottom text y ${nearest} near ${placed.y}`);
+    assert.ok(Math.abs(nearest - fallback.y) > 200, `${format} bottom text y ${nearest} is not the top stack ${fallback.y}`);
+  }
+});
+
+test('a line without a box does not discard the other line boxes', async () => {
+  const bottom = { x0: 4, y0: 840, x1: 44, y1: 890 };
+  const next = 'TOPLINE\nMIDLINE\nBOTTOMTOKEN';
+  const doc = {
+    title: '교정',
+    pages: [{
+      width: sourceWidth,
+      height: sourceHeight,
+      image: pageImage(),
+      ocr: {
+        text: next,
+        lines: [
+          { text: 'TOPLINE', box: { x0: 4, y0: 12, x1: 40, y1: 48 } },
+          { text: 'MIDLINE' },
+          { text: 'BOTTOMTOKEN', box: bottom },
+        ],
+      },
+    }],
+  };
+  const exported = await exportDocument(doc, 'pdf-original');
+  const bytes = new Uint8Array(await exported.blob.arrayBuffer());
+  const geometry = fittedGeometry('pdf-original');
+  const placed = pdfSearchLinePlacement({
+    ...geometry,
+    sourceWidth,
+    sourceHeight,
+    index: 2,
+    lineCount: 3,
+    box: bottom,
+  });
+  const fallback = pdfSearchLinePlacement({
+    ...geometry,
+    sourceWidth,
+    sourceHeight,
+    index: 2,
+    lineCount: 3,
+  });
+  const ys = textYs(bytes);
+  const nearest = ys.reduce((best, y) => Math.abs(y - placed.y) < Math.abs(best - placed.y) ? y : best);
+  assert.ok(Math.abs(nearest - placed.y) < 1);
+  assert.ok(Math.abs(nearest - fallback.y) > 200);
+});

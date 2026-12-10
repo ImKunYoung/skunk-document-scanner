@@ -324,7 +324,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await text.fill('새 교정본');
     assert.equal(await restore.isDisabled(), true);
     await save.click();
-    await dialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await dialog.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     await restore.click();
     await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
     assert.equal(await text.inputValue(), '');
@@ -408,7 +408,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     assert.equal(await dialog.locator('[data-preserved-text]').textContent(), editedPage1);
 
     await dialog.locator('[data-restore-preserved]').click();
-    await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     assert.equal(await preservedPanel.isVisible(), false);
     assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), editedPage1);
     assert.deepEqual(externalRequests, []);
@@ -463,7 +463,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await preservedPanel.waitFor();
     assert.equal(await dialog.locator('[data-preserved-text]').textContent(), edited);
     await dialog.locator('[data-restore-preserved]').click();
-    await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     assert.equal(await preservedPanel.isVisible(), false);
     assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), edited);
     await dialog.getByRole('button', { name: '닫기' }).click();
@@ -551,7 +551,7 @@ test('OCR edit preservation across filter edits, re-recognition, geometry edits,
     await dialog.locator('[data-preserved-panel]').waitFor();
     assert.equal(await dialog.locator('[data-preserved-text]').textContent(), leftText);
     await dialog.locator('[data-restore-preserved]').click();
-    await dialog.getByText('보존된 교정 텍스트를 복구했어요.', { exact: true }).waitFor();
+    await dialog.getByText('보존된 교정 텍스트를 복구했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     await dialog.getByRole('button', { name: '닫기' }).click();
     await dialog.waitFor({ state: 'hidden' });
 

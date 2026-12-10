@@ -13,6 +13,12 @@ export function applyOcrPatch(item, update) {
   }
   return { ...item, ocr: update };
 }
+function savedTextStatus(positioned, text, readyStatus) {
+  if (!positioned && text.trim()) {
+    return `${readyStatus} 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.`;
+  }
+  return readyStatus;
+}
 
 export function openRecognition({ doc, page, save, onSaved }) {
   let updated = false;
@@ -255,12 +261,14 @@ export function openRecognition({ doc, page, save, onSaved }) {
     const next = textarea.value.trim();
     sync(true);
     try {
-      await applySave(new Map([[page.id, { ocr: { text: next, lines: [], edited: true } }]]));
+      const { alignEditedLines } = await import('./output.js');
+      const aligned = alignEditedLines(livePage.ocr?.lines, next);
+      await applySave(new Map([[page.id, { ocr: { text: next, lines: aligned.lines, edited: true } }]]));
       text = next;
       textarea.value = text;
       clearConfirm();
       syncPreservedPanel();
-      status.textContent = '텍스트를 저장했어요.';
+      status.textContent = savedTextStatus(aligned.positioned, next, '텍스트를 저장했어요.');
     } catch (error) {
       status.textContent = message(error, '텍스트를 저장하지 못했어요.');
     } finally {
@@ -273,15 +281,18 @@ export function openRecognition({ doc, page, save, onSaved }) {
     sync(true);
     try {
       const current = livePage.ocr;
+      const restored = preserved.text ?? '';
+      const { alignEditedLines } = await import('./output.js');
+      const aligned = alignEditedLines(preserved.lines, restored);
       await applySave(new Map([[page.id, {
-        ocr: { text: preserved.text, lines: [], edited: true },
+        ocr: { text: restored, lines: aligned.lines, edited: true },
         preservedOcr: isEditedOcr(current) ? { text: current.text, reason: 'restore', savedAt: Date.now() } : null,
       }]]));
       textarea.value = preserved.text;
       text = textarea.value.trim();
       clearConfirm();
       syncPreservedPanel();
-      status.textContent = '보존된 교정 텍스트를 복구했어요.';
+      status.textContent = savedTextStatus(aligned.positioned, restored, '보존된 교정 텍스트를 복구했어요.');
     } catch (error) {
       status.textContent = message(error, '보존된 교정 텍스트를 복구하지 못했어요.');
     } finally {

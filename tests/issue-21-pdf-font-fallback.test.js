@@ -85,7 +85,7 @@ test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupp
     const ocrDialog = page.locator('dialog[open]');
     await ocrDialog.getByLabel('현재 페이지 텍스트').fill(mixedText);
     await ocrDialog.getByRole('button', { name: '텍스트 저장' }).click();
-    await ocrDialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await ocrDialog.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     await ocrDialog.getByRole('button', { name: '닫기' }).click();
     await ocrDialog.waitFor({ state: 'hidden' });
 
@@ -120,7 +120,7 @@ test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupp
     const unsupportedOcr = page.locator('dialog[open]');
     await unsupportedOcr.getByLabel('현재 페이지 텍스트').fill(unsupportedOnly);
     await unsupportedOcr.getByRole('button', { name: '텍스트 저장' }).click();
-    await unsupportedOcr.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await unsupportedOcr.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     await unsupportedOcr.getByRole('button', { name: '닫기' }).click();
     await unsupportedOcr.waitFor({ state: 'hidden' });
 
