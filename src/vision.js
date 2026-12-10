@@ -1011,15 +1011,21 @@ function outputPointToSource(geometry, split, side, curve, turns, spreadTurns, u
   };
 }
 
-function sourcePointToOutput(geometry, inverse, split, side, curve, turns, spreadTurns, sx, sy) {
+function sourceToSpread(geometry, inverse, spreadTurns, sx, sy) {
   const rx = (sx * geometry.sourceWidth - geometry.roi.x) / geometry.roi.width;
   const ry = (sy * geometry.sourceHeight - geometry.roi.y) / geometry.roi.height;
   const [ia, ib, ic, id, ie, if_, ig, ih, ii] = inverse;
   const w = ig * rx + ih * ry + ii;
   if (Math.abs(w) < 1e-12) return null;
-  let u = (ia * rx + ib * ry + ic) / w;
-  let v = (id * rx + ie * ry + if_) / w;
-  [u, v] = rotatePoint(u, v, spreadTurns);
+  const u = (ia * rx + ib * ry + ic) / w;
+  const v = (id * rx + ie * ry + if_) / w;
+  return rotatePoint(u, v, spreadTurns);
+}
+
+function sourcePointToOutput(geometry, inverse, split, side, curve, turns, spreadTurns, sx, sy) {
+  const oriented = sourceToSpread(geometry, inverse, spreadTurns, sx, sy);
+  if (!oriented) return null;
+  let [u, v] = oriented;
   if (split != null) u = side === 0 ? u / split : (u - split) / (1 - split);
   if (curve) {
     let shifted = v;
@@ -1094,6 +1100,32 @@ export function erasureToSource(source, settings, side, spot) {
   const scale = outputToSourceScale(geometry, split, side, curve, turns, spreadTurns, outW, outH, spot.x, spot.y);
   const sr = (spot.radius * Math.min(outW, outH) * scale) / Math.min(geometry.sourceWidth, geometry.sourceHeight);
   return { side, sx: pos.sx, sy: pos.sy, sr };
+}
+
+function spreadPageSplit(source, geometry, settings, spreadTurns) {
+  const raw = settings.split ?? spreadGutter(source, geometry, spreadTurns);
+  if (!Number.isFinite(raw) || raw <= 0 || raw >= 1) return null;
+  if (Math.min(raw, 1 - raw) * spreadAxis(geometry, spreadTurns) < 8) return null;
+  return raw;
+}
+
+// Erasures keep source coordinates. Spread rotation changes which page those
+// coordinates fall on, so the stored page has to be chosen again.
+export function rebindSpreadErasures(source, settings) {
+  const erasures = settings?.erasures ?? [];
+  if (settings?.mode !== 'book' || erasures.length === 0) return erasures;
+  const geometry = cropGeometry(source, settings.corners);
+  const spreadTurns = quarterTurns(settings.spreadTurns);
+  const split = spreadPageSplit(source, geometry, settings, spreadTurns);
+  if (split == null) return erasures;
+  const inverse = invertMatrix(geometry.matrix);
+  return erasures.map((spot) => {
+    if (!spot || !Number.isFinite(spot.sx) || !Number.isFinite(spot.sy)) return spot;
+    const oriented = sourceToSpread(geometry, inverse, spreadTurns, spot.sx, spot.sy);
+    if (!oriented || !Number.isFinite(oriented[0])) return spot;
+    const side = oriented[0] < split ? 0 : 1;
+    return side === spot.side ? spot : { ...spot, side };
+  });
 }
 
 function eraseSpot({ width, height, data }, spot) {

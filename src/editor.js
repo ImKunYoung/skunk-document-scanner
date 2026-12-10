@@ -1,4 +1,4 @@
-import { decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, renderPages } from './vision.js';
+import { decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
@@ -370,6 +370,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
       settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
       settings.split = null;
       autoSplit = undefined;
+      settings.erasures = rebindSpreadErasures(pixels, settings);
       showTab('result');
       announce(settings.spreadTurns % 2 ? '가로 책등을 세운 뒤 나눕니다' : '원래 방향으로 나눕니다');
     } else if (button.hasAttribute('data-detect')) {

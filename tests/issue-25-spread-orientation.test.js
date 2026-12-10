@@ -64,7 +64,7 @@ async function startHarness(t) {
 test('spread rotation splits a horizontal gutter without changing upright or document turns', { timeout: 60_000 }, async (t) => {
   const { page, browser, origin } = await startHarness(t);
   const result = await page.evaluate(async () => {
-    const { detectSpreadGutter, erasureToSource, fullCorners, renderPages } = window.__spreadTest;
+    const { detectSpreadGutter, erasureToSource, fullCorners, rebindSpreadErasures, renderPages } = window.__spreadTest;
     const corners = fullCorners();
 
     function sheet(width, height, paint) {
@@ -105,6 +105,8 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
       let blue = 0;
       let redX = 0;
       let redY = 0;
+      let blueX = 0;
+      let blueY = 0;
       for (let i = 0, p = 0; i < data.length; i += 4, p++) {
         const r = data[i];
         const g = data[i + 1];
@@ -113,7 +115,11 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
           red++;
           redX += p % width;
           redY += Math.floor(p / width);
-        } else if (b > 180 && r < 90 && g < 90) blue++;
+        } else if (b > 180 && r < 90 && g < 90) {
+          blue++;
+          blueX += p % width;
+          blueY += Math.floor(p / width);
+        }
       }
       return {
         red,
@@ -121,6 +127,7 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
         width,
         height,
         redAt: red ? { x: redX / red / Math.max(1, width - 1), y: redY / red / Math.max(1, height - 1) } : null,
+        blueAt: blue ? { x: blueX / blue / Math.max(1, width - 1), y: blueY / blue / Math.max(1, height - 1) } : null,
       };
     }
 
@@ -183,7 +190,45 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
     }, side, { ...oriented[side].redAt, radius: 0.12 });
     const erased = book(horizontal, { spreadTurns: 1, erasures: [spot] }).map(tally).map(({ red, blue }) => ({ red, blue }));
 
-    return { turned, absent, zero, saved, docFlat, docTurned, docSpreadIgnored, erased, side };
+    const crossed = sheet(800, 480, (ctx) => {
+      ctx.fillStyle = '#3a342c';
+      ctx.fillRect(0, 220, 800, 40);
+      ctx.fillStyle = '#e02020';
+      ctx.fillRect(60, 40, 70, 70);
+      ctx.fillStyle = '#2020e0';
+      ctx.fillRect(660, 360, 70, 70);
+    });
+    const flatBook = {
+      mode: 'book',
+      corners,
+      split: 0.5,
+      straighten: false,
+      filter: 'color',
+      turns: 0,
+      spreadTurns: 0,
+      erasures: [],
+    };
+    const flatPages = book(crossed, { spreadTurns: 0, split: 0.5 }).map(tally);
+    const redSide = flatPages[0].red > flatPages[1].red ? 0 : 1;
+    const blueSide = flatPages[0].blue > flatPages[1].blue ? 0 : 1;
+    const drawn = [
+      erasureToSource(crossed, flatBook, redSide, { ...flatPages[redSide].redAt, radius: 0.2 }),
+      erasureToSource(crossed, flatBook, blueSide, { ...flatPages[blueSide].blueAt, radius: 0.2 }),
+    ];
+    const legacy = { side: 1, x: 0.2, y: 0.3, radius: 0.05 };
+    const rotatedBook = { ...flatBook, spreadTurns: 1, split: null, erasures: [...drawn, legacy] };
+    const rebound = rebindSpreadErasures(crossed, rotatedBook);
+    const rotatedPages = book(crossed, { spreadTurns: 1, split: null }).map(tally);
+    const erasedAfter = book(crossed, { spreadTurns: 1, split: null, erasures: rebound }).map(tally);
+    const staleAfter = book(crossed, { spreadTurns: 1, split: null, erasures: drawn }).map(tally);
+    const restored = rebindSpreadErasures(crossed, { ...flatBook, erasures: rebound });
+    const halfTurn = rebindSpreadErasures(crossed, { ...flatBook, spreadTurns: 2, erasures: drawn });
+    const docRebound = rebindSpreadErasures(singleSheet, { ...docBase, spreadTurns: 1, erasures: drawn });
+
+    return {
+      turned, absent, zero, saved, docFlat, docTurned, docSpreadIgnored, erased, side,
+      flatPages, drawn, rebound, rotatedPages, erasedAfter, staleAfter, restored, halfTurn, legacy, docRebound,
+    };
   });
 
   for (const spreadTurns of [1, 3]) {
@@ -222,6 +267,26 @@ test('spread rotation splits a horizontal gutter without changing upright or doc
     red: beforeErase[1 - result.side].red,
     blue: beforeErase[1 - result.side].blue,
   });
+
+  assert.equal(result.flatPages[0].red > 200 && result.flatPages[0].blue < 20, true);
+  assert.equal(result.flatPages[1].blue > 200 && result.flatPages[1].red < 20, true);
+  assert.deepEqual(result.drawn.map((spot) => spot.side), [0, 1]);
+  const landed = result.rotatedPages.map((page) => ({
+    red: page.red > page.blue,
+    blue: page.blue > page.red,
+  }));
+  assert.deepEqual(landed, [{ red: false, blue: true }, { red: true, blue: false }]);
+  assert.deepEqual(result.rebound.slice(0, 2).map((spot) => spot.side), [1, 0]);
+  assert.deepEqual(result.rebound.slice(0, 2).map(({ sx, sy, sr }) => ({ sx, sy, sr })), result.drawn.map(({ sx, sy, sr }) => ({ sx, sy, sr })));
+  assert.deepEqual(result.rebound[2], result.legacy);
+  for (const color of ['red', 'blue']) {
+    const page = result.rotatedPages.findIndex((item) => item[color] > 200);
+    assert.ok(result.erasedAfter[page][color] < result.rotatedPages[page][color] * 0.35, `rebound missed ${color}`);
+    assert.equal(result.staleAfter[page][color], result.rotatedPages[page][color], `stale side still covered ${color}`);
+  }
+  assert.deepEqual(result.restored.slice(0, 2).map((spot) => spot.side), [0, 1]);
+  assert.deepEqual(result.halfTurn.map((spot) => spot.side), [1, 0]);
+  assert.deepEqual(result.docRebound, result.drawn);
 
   const ui = await browser.newPage();
   const png = await ui.evaluate(() => {
