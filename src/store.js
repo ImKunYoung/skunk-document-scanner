@@ -42,14 +42,25 @@ function normalized(value) {
 
 function mapNormIndex(original, normIndex) {
   if (normIndex <= 0) return 0;
-  let previous = 0;
-  for (let index = 1; index <= original.length; index += 1) {
+  let low = 1;
+  let high = original.length;
+  let exact = -1;
+  let exceeded = -1;
+  while (low <= high) {
+    const index = Math.floor((low + high) / 2);
     const length = normalized(original.slice(0, index)).length;
-    if (length === normIndex) return index;
-    if (length > normIndex) return index - 1;
-    if (length < previous) return -1;
-    previous = length;
+    if (length === normIndex) {
+      exact = index;
+      high = index - 1;
+    } else if (length < normIndex) {
+      low = index + 1;
+    } else {
+      exceeded = index;
+      high = index - 1;
+    }
   }
+  if (exact >= 0) return exact;
+  if (exceeded >= 0) return exceeded - 1;
   return -1;
 }
 
@@ -65,16 +76,23 @@ function excerptFor(original, normIndex, normLength) {
   return `${from > 0 ? '…' : ''}${original.slice(from, to)}${to < original.length ? '…' : ''}`;
 }
 
+export const SEARCH_EXCERPT_LIMIT = 5;
+
 export function searchExcerpts(summary, query) {
   const needle = normalized(String(query ?? '').trim());
   if (!needle || !summary?.ocrPages) return [];
   const hits = [];
+  let total = 0;
   for (const page of summary.ocrPages) {
     const text = String(page.text ?? '');
     const at = normalized(text).indexOf(needle);
     if (at < 0) continue;
-    hits.push({ pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) });
+    total += 1;
+    if (hits.length < SEARCH_EXCERPT_LIMIT) {
+      hits.push({ pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) });
+    }
   }
+  Object.defineProperty(hits, 'omittedCount', { value: Math.max(0, total - hits.length) });
   return hits;
 }
 

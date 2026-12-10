@@ -49,16 +49,16 @@ function media(render) {
   urls = next;
 }
 
-function scheduleLegacyExcerpts(doc, needle) {
+function scheduleLegacyExcerpts(doc) {
   const key = `${doc.id}:${doc.revision ?? 0}`;
   if (legacyOcrPages.has(key) || legacyLoads.has(key)) return;
   const revision = doc.revision ?? 0;
   const pending = library.get(doc.id).then((live) => {
     const current = summaries.get(doc.id);
-    if (!live || !current || (current.revision ?? 0) !== revision) return;
+    if (!live || !current || (current.revision ?? 0) !== revision || (live.revision ?? 0) !== revision) return;
     legacyOcrPages.set(key, collectOcrPages(live.pages).ocrPages);
     if (!activeDoc && query.trim()) refreshResults();
-  }).finally(() => {
+  }).catch(() => undefined).finally(() => {
     if (legacyLoads.get(key) === pending) legacyLoads.delete(key);
   });
   legacyLoads.set(key, pending);
@@ -88,7 +88,7 @@ function refreshResults() {
     if (pages) doc.matches = searchExcerpts({ ocrPages: pages }, query);
     else {
       doc.matches = [];
-      scheduleLegacyExcerpts(doc, needle);
+      scheduleLegacyExcerpts(doc);
     }
   }
   app.querySelector('#doc-count').textContent = `${visible.length}개`;
