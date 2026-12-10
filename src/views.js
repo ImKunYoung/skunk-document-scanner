@@ -1,3 +1,4 @@
+import { SEARCH_EXCERPT_LIMIT } from './store.js';
 import { escape, icon } from './ui.js';
 
 const day = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' });
@@ -91,12 +92,18 @@ export function libraryResults(docs, query, imageURL) {
     <p>${query ? '제목이나 인식된 텍스트를 다른 검색어로 찾아 보세요.' : '카메라로 문서를 찍거나 사진을 가져와 시작하세요.'}</p>
     <button type="button" class="text-button" data-action="${query ? 'clear-search' : 'scan'}">${query ? '검색 지우기' : '첫 스캔 시작'} ${icon('chevron')}</button>
   </div>`;
-  return `<div class="document-grid">${docs.map((doc) => `<button type="button" class="document-card" data-action="open" data-id="${doc.id}">
+  return `<div class="document-grid">${docs.map((doc) => {
+    const hits = doc.matches?.slice(0, SEARCH_EXCERPT_LIMIT) ?? [];
+    const omitted = Math.max(0, doc.matches?.omittedCount ?? 0, (doc.matches?.length ?? 0) - hits.length);
+    return `<div class="document-card">
+    <button type="button" class="document-card-open" data-action="open" data-id="${escape(doc.id)}">
     <span class="card-cover">${doc.cover ? `<img src="${imageURL(doc.cover)}" alt="" loading="lazy" decoding="async">` : icon('file')}
       <span class="page-chip">${doc.pageCount}장</span></span>
     <span class="card-name">${escape(doc.title)}</span>
     <span class="card-date">${date(doc.updatedAt)} ${doc.ocrTexts.length ? '<span class="ocr-chip">OCR</span>' : ''}</span>
-  </button>`).join('')}</div>`;
+    </button>${hits.length ? `<ul class="search-hits">${hits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more">외 ${omitted}페이지</li>` : ''}</ul>` : ''}
+  </div>`;
+  }).join('')}</div>`;
 }
 
 const pageTool = (name, label, action, disabled = false) => `<button type="button" class="button secondary" data-action="${action}"${disabled ? ' disabled' : ''}>${icon(name)}${label}</button>`;

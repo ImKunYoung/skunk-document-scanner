@@ -108,8 +108,12 @@ select, .field input:not([type=range]), .field textarea { min-height: 39px; min-
 .empty-state p { color: var(--muted); font-size: 13px; line-height: 1.5; word-break: keep-all; }
 .empty-state .text-button { font-size: 12px; }
 .document-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); }
-.document-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 9px 9px 12px; text-align: left; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); background: var(--white); }
+.document-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 9px 9px 12px; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); background: var(--white); }
 .document-card:hover { border-color: #84a992; box-shadow: 0 4px 13px #183a2412; }
+.document-card-open { display: flex; flex-direction: column; gap: 7px; width: 100%; min-width: 0; padding: 0; border: 0; text-align: left; color: var(--ink); background: transparent; }
+.search-hits { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.search-hits button { width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; text-align: left; color: var(--ink); background: var(--soft); font-size: 11px; font-weight: 650; line-height: 1.35; }
+.search-hits-more { padding: 4px 6px; color: var(--muted); font-size: 11px; font-weight: 650; line-height: 1.35; }
 .card-cover { display: grid; place-items: center; position: relative; width: 100%; height: 132px; border-radius: 8px; background: #e9efe7; overflow: hidden; }
 .card-cover > img { max-width: 91%; max-height: 109px; object-fit: contain; box-shadow: 0 2px 5px #192e2326; }
 .card-cover > .icon { color: #54836a; width: 30px; height: 30px; }

@@ -2,7 +2,7 @@ import './style.css';
 import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
 import { openEditor } from './editor.js';
 import { openScanner } from './scanner.js';
-import { openLibrary } from './store.js';
+import { collectOcrPages, normalized as normalize, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { documentView, frame, libraryResults, libraryView } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
@@ -12,7 +12,6 @@ app.dataset.booted = '1';
 const toastNode = document.querySelector('#toast');
 const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
 const titles = new Intl.Collator('ko-KR', { numeric: true });
-const normalize = (value) => value.normalize('NFKC').toLowerCase();
 const routeId = () => new URLSearchParams(location.hash.slice(1)).get('doc');
 const id = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), (number) => number.toString(16).padStart(8, '0')).join('');
 let library;
@@ -23,6 +22,8 @@ let pageId;
 let urls = new Map();
 let query = '';
 let sort = 'newest';
+const legacyOcrPages = new Map();
+const legacyLoads = new Map();
 let reordering = false;
 let pendingEditor;
 let historyPop = false;
@@ -47,12 +48,54 @@ function media(render) {
   urls = next;
 }
 
+function dropLegacyOcrPages(docId) {
+  const prefix = `${docId}:`;
+  for (const key of legacyOcrPages.keys()) if (key.startsWith(prefix)) legacyOcrPages.delete(key);
+}
+
+function scheduleLegacyExcerpts(doc) {
+  const key = `${doc.id}:${doc.revision ?? 0}`;
+  if (legacyOcrPages.has(key) || legacyLoads.has(key)) return;
+  const revision = doc.revision ?? 0;
+  const pending = library.get(doc.id).then((live) => {
+    const current = summaries.get(doc.id);
+    if (!live || !current || (current.revision ?? 0) !== revision || (live.revision ?? 0) !== revision) return;
+    dropLegacyOcrPages(doc.id);
+    legacyOcrPages.set(key, collectOcrPages(live.pages).ocrPages);
+    if (!activeDoc && query.trim()) refreshResults();
+  }).catch(() => undefined).finally(() => {
+    if (legacyLoads.get(key) === pending) legacyLoads.delete(key);
+  });
+  legacyLoads.set(key, pending);
+}
+
 function refreshResults() {
   const needle = normalize(query.trim());
   const visible = [...summaries.values()].filter((doc) => !needle || normalize(doc.title).includes(needle) ||
     doc.ocrTexts.some((text) => normalize(text).includes(needle)));
   visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
     sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
+  for (const doc of visible) {
+    if (!needle) {
+      delete doc.matches;
+      continue;
+    }
+    if (doc.ocrPages) {
+      doc.matches = searchExcerpts(doc, query);
+      continue;
+    }
+    if (!doc.ocrTexts.some((text) => normalize(text).includes(needle))) {
+      doc.matches = [];
+      continue;
+    }
+    const key = `${doc.id}:${doc.revision ?? 0}`;
+    const pages = legacyOcrPages.get(key);
+    if (pages) doc.matches = searchExcerpts({ ocrPages: pages }, query);
+    else {
+      doc.matches = [];
+      scheduleLegacyExcerpts(doc);
+    }
+  }
   app.querySelector('#doc-count').textContent = `${visible.length}개`;
   media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL); });
 }
@@ -97,15 +140,17 @@ function go(doc, selected, replace = false) {
   if (moved) window.scrollTo(0, 0);
 }
 
-async function openDocument(id, replace = false) {
+async function openDocument(docId, replace = false, page) {
   const request = ++navigation;
-  const doc = !summaries.has(id) ? null : activeDoc?.id === id ? activeDoc : await library.get(id);
-  if (request === navigation) go(doc ?? null, undefined, replace);
+  const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
+  const selected = page && doc?.pages.some((item) => item.id === page) ? page : undefined;
+  if (request === navigation) go(doc ?? null, selected, replace);
 }
 
 async function saveDoc(doc, options) {
   const { doc: next, summary } = await library.save({ ...doc, updatedAt: Date.now() }, options);
   summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
   if (activeDoc?.id === next.id) activeDoc = next;
   return next;
 }
@@ -113,6 +158,7 @@ async function saveDoc(doc, options) {
 async function appendDoc(doc, pages, options) {
   const { doc: next, summary } = await library.appendPages({ ...doc, updatedAt: Date.now() }, pages, options);
   summaries.set(next.id, summary);
+  dropLegacyOcrPages(next.id);
   return next;
 }
 
@@ -233,7 +279,7 @@ app.addEventListener('click', async (event) => {
   try {
     switch (action) {
       case 'home': go(null); break;
-      case 'open': await openDocument(selected); break;
+      case 'open': await openDocument(selected, false, button.dataset.page); break;
       case 'page': {
         pageId = selected;
         const oldTop = app.querySelector('.page-list').scrollTop;
@@ -275,7 +321,7 @@ app.addEventListener('click', async (event) => {
       case 'rename': openRename(doc, (title) => saveDoc({ ...doc, title }), () => saved('문서 이름을 바꿨어요.')); break;
       case 'delete-doc': openConfirm({
         title: '문서를 삭제할까요?', description: `‘${doc.title}’과 원본 사진이 이 기기에서 삭제됩니다.`,
-        async confirm() { await library.remove(doc); summaries.delete(doc.id); },
+        async confirm() { await library.remove(doc); summaries.delete(doc.id); dropLegacyOcrPages(doc.id); },
         onSaved() { go(null, undefined, true); toast('문서를 삭제했어요.'); },
       }); break;
       case 'delete-page': openConfirm({

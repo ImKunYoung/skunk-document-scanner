@@ -24,10 +24,81 @@ function result(request) {
   });
 }
 
-function summarize({ id, title, updatedAt, pages, revision = 0 }) {
+export function collectOcrPages(pages) {
   const ocrTexts = [];
-  for (const page of pages) if (page.ocr?.text) ocrTexts.push(page.ocr.text);
-  return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, revision };
+  const ocrPages = [];
+  pages.forEach((page, index) => {
+    const text = page.ocr?.text;
+    if (!text) return;
+    ocrTexts.push(text);
+    ocrPages.push({ id: page.id, number: index + 1, text });
+  });
+  return { ocrTexts, ocrPages };
+}
+
+export function normalized(value) {
+  return String(value ?? '').normalize('NFKC').toLowerCase();
+}
+
+function mapNormIndex(original, normIndex) {
+  if (normIndex <= 0) return 0;
+  let low = 1;
+  let high = original.length;
+  let exact = -1;
+  let exceeded = -1;
+  while (low <= high) {
+    const index = Math.floor((low + high) / 2);
+    const length = normalized(original.slice(0, index)).length;
+    if (length === normIndex) {
+      exact = index;
+      high = index - 1;
+    } else if (length < normIndex) {
+      low = index + 1;
+    } else {
+      exceeded = index;
+      high = index - 1;
+    }
+  }
+  if (exact >= 0) return exact;
+  if (exceeded >= 0) return exceeded - 1;
+  return -1;
+}
+
+function excerptFor(original, normIndex, normLength) {
+  const start = mapNormIndex(original, normIndex);
+  const end = mapNormIndex(original, normIndex + normLength);
+  if (start < 0 || end < 0 || end < start) {
+    const head = original.slice(0, 72);
+    return head.length < original.length ? `${head}…` : head;
+  }
+  const from = Math.max(0, start - 36);
+  const to = Math.min(original.length, end + 36);
+  return `${from > 0 ? '…' : ''}${original.slice(from, to)}${to < original.length ? '…' : ''}`;
+}
+
+export const SEARCH_EXCERPT_LIMIT = 5;
+
+export function searchExcerpts(summary, query) {
+  const needle = normalized(String(query ?? '').trim());
+  if (!needle || !summary?.ocrPages) return [];
+  const hits = [];
+  let total = 0;
+  for (const page of summary.ocrPages) {
+    const text = String(page.text ?? '');
+    const at = normalized(text).indexOf(needle);
+    if (at < 0) continue;
+    total += 1;
+    if (hits.length < SEARCH_EXCERPT_LIMIT) {
+      hits.push({ pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) });
+    }
+  }
+  Object.defineProperty(hits, 'omittedCount', { value: Math.max(0, total - hits.length) });
+  return hits;
+}
+
+function summarize({ id, title, updatedAt, pages, revision = 0 }) {
+  const { ocrTexts, ocrPages } = collectOcrPages(pages);
+  return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, ocrPages, revision };
 }
 
 export async function openLibrary({ onBlocked } = {}) {
@@ -145,8 +216,9 @@ export async function openLibrary({ onBlocked } = {}) {
       let summary;
       await write(stores, doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
+        const added = collectOcrPages(pages);
         const ocrTexts = current ? [...current.ocrTexts] : [];
-        for (const page of pages) if (page.ocr?.text) ocrTexts.push(page.ocr.text);
+        ocrTexts.push(...added.ocrTexts);
         summary = {
           id: doc.id,
           title: doc.title,
@@ -156,6 +228,10 @@ export async function openLibrary({ onBlocked } = {}) {
           ocrTexts,
           revision: nextRevision,
         };
+        if (!current || current.ocrPages) {
+          const offset = current?.pageCount ?? 0;
+          summary.ocrPages = [...(current?.ocrPages ?? []), ...added.ocrPages.map((page) => ({ ...page, number: page.number + offset }))];
+        }
         // Tail keeps only a count. Each new page is its own ordered record,
         // so an append rewrites a fixed-size index instead of every page id.
         const putIncremental = (start) => {
