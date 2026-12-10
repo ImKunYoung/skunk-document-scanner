@@ -8,11 +8,52 @@ export function deploymentTrust(isSecureContext) {
     message: '이 주소는 HTTPS가 아니라 배포 신뢰를 둘 수 없습니다. 이 페이지와 이 배포를 바꿀 수 있는 사람은 선택한 사진을 볼 수 있습니다. 처리는 브라우저 안에서 이어지고, 저장은 이 출처이지 개인 금고가 아닙니다. 파일 선택은 계속할 수 있습니다.',
   };
 }
+export function importFileKey(file) {
+  return `${file.name}\0${file.size}\0${file.lastModified}`;
+}
+
+export function partitionImport(files, savedKeys) {
+  const pending = [];
+  const skipped = [];
+  for (const file of files) {
+    if (savedKeys.has(importFileKey(file))) skipped.push(file);
+    else pending.push(file);
+  }
+  return { pending, skipped };
+}
+
+export function describeImportResult({ mode, attempted, savedFiles, failed, pageCount }) {
+  const failures = failed ?? [];
+  const parts = [];
+  if (savedFiles > 0) parts.push(`파일 ${attempted}개 중 ${savedFiles}개를 저장했어요.`);
+  else if (attempted > 0) parts.push(`파일 ${attempted}개를 저장하지 못했어요.`);
+  else parts.push('새로 저장한 파일이 없어요.');
+  if (savedFiles > 0 && (mode === 'book' || pageCount !== savedFiles)) parts.push(`페이지 ${pageCount}장.`);
+  if (failures.length) {
+    const detail = failures.map((item) => `${item.name} — ${item.reason}`).join(', ');
+    parts.push(`실패 ${failures.length}개: ${detail}.`);
+  }
+  return parts.join(' ');
+}
+
+export function describeSkippedImport(skipped = []) {
+  if (!skipped.length) return '';
+  const names = skipped.map((item) => item.name).join(', ');
+  return `이미 저장한 파일 ${skipped.length}개(${names})는 다시 추가하지 않았어요.`;
+}
+
+export function renderImportFailures(failures) {
+  if (!failures?.length) return '';
+  return `<ul class="import-failure-list">${failures.map((item) => `<li>${escape(item.name)} — ${escape(item.reason)}</li>`).join('')}</ul>`;
+}
+
 
 export function openScanner({ importOnly, append, onFinish }) {
   const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let saved = 0;
+  const savedKeys = new Set();
+  let latestFailures = [];
   let stream;
   let ended = false;
   let starting = false;
@@ -48,6 +89,8 @@ export function openScanner({ importOnly, append, onFinish }) {
         </div>
       </div>`}
       <p class="scan-status" role="status">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
+      <div class="import-failures" data-import-failures></div>
+      <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
       <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
       <div class="scanner-controls">
@@ -72,6 +115,8 @@ export function openScanner({ importOnly, append, onFinish }) {
   const capture = dialog.querySelector('[data-capture]');
   const drop = dialog.querySelector('.drop-zone');
   const status = dialog.querySelector('.scan-status');
+  const failuresBox = dialog.querySelector('[data-import-failures]');
+  const retryFailed = dialog.querySelector('[data-retry-failed]');
   const done = dialog.querySelector('[data-done]');
   const shutter = dialog.querySelector('[data-shutter]');
   const auto = dialog.querySelector('[data-auto]');
@@ -128,7 +173,7 @@ export function openScanner({ importOnly, append, onFinish }) {
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed]')) input.disabled = value;
     if (shutter) shutter.disabled = value || !hasLiveVideo();
     if (startButton) startButton.disabled = value || starting;
   }
@@ -256,26 +301,57 @@ export function openScanner({ importOnly, append, onFinish }) {
     }
   }
 
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped }) {
+    const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
+    const skip = describeSkippedImport(skipped);
+    say(skip ? `${summary} ${skip}` : summary);
+    latestFailures = failed;
+    failuresBox.innerHTML = renderImportFailures(failed);
+    retryFailed.hidden = failed.length === 0;
+  }
+
   async function bring(selected) {
-    if (!selected.length || busy) return;
-    lock(true);
-    let imported = 0;
-    let failure = '';
-    for (const [index, file] of Array.from(selected).entries()) {
-      say(`사진을 보정하는 중… ${index + 1} / ${selected.length}`);
-      try {
-        if (file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/')) {
-          throw new Error('이미지 파일만 가져올 수 있어요.');
-        }
-        const count = await append(file, { mode });
-        noteSaved(count);
-        imported += count;
-      } catch (error) {
-        failure ||= message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.');
-      }
+    const chosen = Array.from(selected ?? []);
+    if (!chosen.length || busy) return;
+    const { pending, skipped } = partitionImport(chosen, savedKeys);
+    if (!pending.length) {
+      say(describeSkippedImport(skipped));
+      return;
     }
-    say(`${imported ? `${imported}장을 저장했어요. ` : ''}${failure || '더 가져오거나 완료를 누르세요.'}`);
-    lock(false);
+    lock(true);
+    const failed = [];
+    let savedFiles = 0;
+    let pageCount = 0;
+    try {
+      for (const [index, file] of pending.entries()) {
+        say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
+        try {
+          if (file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/')) {
+            throw new Error('이미지 파일만 가져올 수 있어요.');
+          }
+          const count = await append(file, { mode });
+          savedKeys.add(importFileKey(file));
+          noteSaved(count);
+          pageCount += count;
+          savedFiles += 1;
+        } catch (error) {
+          failed.push({
+            name: file.name,
+            reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
+            file,
+          });
+        }
+      }
+      showImportResult({
+        attempted: pending.length,
+        savedFiles,
+        failed,
+        pageCount,
+        skipped,
+      });
+    } finally {
+      lock(false);
+    }
   }
 
   dialog.addEventListener('change', (event) => {
@@ -328,6 +404,9 @@ export function openScanner({ importOnly, append, onFinish }) {
   }
   importInput(files);
   if (capture) importInput(capture);
+  retryFailed.addEventListener('click', () => {
+    void bring(latestFailures.map((item) => item.file));
+  });
   done.addEventListener('click', () => dialog.close());
   drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   drop?.addEventListener('dragover', (event) => {
