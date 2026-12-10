@@ -23,7 +23,8 @@ let pageId;
 let urls = new Map();
 let query = '';
 let sort = 'newest';
-let editing = false;
+let reordering = false;
+let pendingEditor;
 let privateLabel = '이 기기에 저장';
 let toastTimer;
 
@@ -54,10 +55,13 @@ function refreshResults() {
   media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL); });
 }
 
+function selectedPage(doc) {
+  return doc?.pages.find((item) => item.id === pageId) ?? doc?.pages[0];
+}
+
 function current() {
   const doc = activeDoc;
-  const page = doc?.pages.find((item) => item.id === pageId) ?? doc?.pages[0];
-  return { doc, page };
+  return { doc, page: selectedPage(doc) };
 }
 
 function showLocal() {
@@ -148,12 +152,13 @@ function scan(doc, importOnly) {
   } });
 }
 
-async function editPage(doc, page) {
+async function editPage(doc, page, isCurrent) {
   const original = await library.source(page.sourceId);
+  if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
   const siblings = doc.pages.filter((item) => item.sourceId === original.id);
   let preservedCount = 0;
-  await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side),
+  await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side), isCurrent,
     async save(settings, renders) {
       const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = original.settings;
       const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
@@ -204,9 +209,10 @@ function help() {
 
 app.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-action]');
-  if (!summaries || !button || editing) return;
+  if (!summaries || !button || reordering) return;
   const { doc, page } = current();
   const { action, id: selected } = button.dataset;
+  if (action !== 'edit') pendingEditor = undefined;
   try {
     switch (action) {
       case 'home': go(null); break;
@@ -231,8 +237,14 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'edit': {
-        editing = true;
-        await editPage(doc, page);
+        if (pendingEditor?.() || routeId() !== doc.id) break;
+        const generation = navigation;
+        const isCurrent = () => pendingEditor === isCurrent && generation === navigation
+          && activeDoc === doc && selectedPage(doc) === page && routeId() === doc.id;
+        pendingEditor = isCurrent;
+        try { await editPage(doc, page, isCurrent); }
+        catch (error) { if (isCurrent()) throw error; }
+        finally { if (pendingEditor === isCurrent) pendingEditor = undefined; }
         break;
       }
       case 'export': openExport(doc); break;
@@ -263,17 +275,20 @@ app.addEventListener('click', async (event) => {
         const index = doc.pages.indexOf(page);
         const next = index + (action === 'move-before' ? -1 : 1);
         if (next < 0 || next >= doc.pages.length) break;
-        editing = true;
-        const pages = doc.pages.slice();
-        [pages[index], pages[next]] = [pages[next], pages[index]];
-        await saveDoc({ ...doc, pages });
-        pageId = page.id;
-        saved('페이지 순서를 바꿨어요.');
+        reordering = true;
+        try {
+          const pages = doc.pages.slice();
+          [pages[index], pages[next]] = [pages[next], pages[index]];
+          await saveDoc({ ...doc, pages });
+          pageId = page.id;
+          saved('페이지 순서를 바꿨어요.');
+        } finally {
+          reordering = false;
+        }
         break;
       }
     }
   } catch (error) { toast(message(error, '작업을 완료하지 못했어요. 다시 시도해 주세요.')); }
-  finally { editing = false; }
 });
 
 app.addEventListener('input', (event) => {
