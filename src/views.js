@@ -4,6 +4,8 @@ const day = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' });
 const date = (value) => day.format(new Date(value));
 const brand = `<button type="button" class="brand" data-action="home" aria-label="스컹크 스캔 보관함">
   <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small>SKUNK SCAN</small></span></button>`;
+const originNote = '앱은 스캔과 OCR을 올리지 않습니다. 데이터는 이 브라우저 출처에 있으며 같은 출처와 격리되지 않습니다. 신뢰하는 HTTPS 전용 주소가 안전하고, 브라우저 데이터 삭제는 막지 않습니다.';
+const footerNote = '스캔과 OCR은 올리지 않습니다. 저장은 이 브라우저 출처이며 전용 금고가 아닙니다. 신뢰하는 HTTPS 전용 주소가 안전합니다.';
 const local = `<span class="local-badge">${icon('lock')}<span data-local>이 기기에 저장</span></span>`;
 
 export function frame(content, atHome) {
@@ -14,7 +16,7 @@ export function frame(content, atHome) {
       <button type="button" data-action="scan" class="rail-button">${icon('scan')}카메라 스캔</button>
       <button type="button" data-action="import" class="rail-button">${icon('images')}사진 가져오기</button></nav>
     </div>
-    <div class="rail-bottom"><div class="rail-local">${icon('shield')}<div><strong>기기 내 처리</strong><p>스캔과 텍스트는 외부로 전송하지 않습니다.</p></div></div>
+    <div class="rail-bottom"><div class="rail-local">${icon('shield')}<div><strong>이 출처에 보관</strong><p>${escape(originNote)}</p></div></div>
       <button type="button" data-action="help" class="rail-button">${icon('info')}사용 방법</button></div>
   </aside>
   <header class="mobile-header">${brand}${local}</header>
@@ -79,7 +81,7 @@ export function libraryView(query, sort) {
       </div>
       <div id="library-results"></div>
     </section>
-    <footer class="workspace-footer"><span>${icon('shield')}스캔, 보정, OCR은 기기에서 처리됩니다.</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
+    <footer class="workspace-footer"><span>${icon('shield')}${escape(footerNote)}</span><div class="footer-links"><a href="./licenses/third-party-notices.txt" target="_blank" rel="noopener" class="text-button">타사 고지</a><button type="button" class="text-button" data-action="help">설치 및 사용 방법 ${icon('chevron')}</button></div></footer>`;
 }
 
 export function libraryResults(docs, query, imageURL) {

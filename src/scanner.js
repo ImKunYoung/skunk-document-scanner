@@ -1,5 +1,13 @@
 import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
-import { dialogHeader, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
+
+export function deploymentTrust(isSecureContext) {
+  if (isSecureContext === true) return { warnBeforePick: false, message: '' };
+  return {
+    warnBeforePick: true,
+    message: '이 주소는 HTTPS가 아니라 배포 신뢰를 둘 수 없습니다. 이 페이지와 이 배포를 바꿀 수 있는 사람은 선택한 사진을 볼 수 있습니다. 처리는 브라우저 안에서 이어지고, 저장은 이 출처이지 개인 금고가 아닙니다. 파일 선택은 계속할 수 있습니다.',
+  };
+}
 
 export function openScanner({ importOnly, append, onFinish }) {
   const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
@@ -285,9 +293,33 @@ export function openScanner({ importOnly, append, onFinish }) {
       else say(auto.checked ? '카메라가 연결되면 자동으로 촬영합니다.' : '자동 촬영을 껐어요.');
     }
   });
-  startButton?.addEventListener('click', liveCamera ? startCamera : () => capture.click());
+  const trust = deploymentTrust(globalThis.isSecureContext);
+  let trustSeen = !trust.warnBeforePick;
+  let trustNotice;
+  function acknowledgeTrust(next = () => {}) {
+    if (trustSeen) {
+      next();
+      return;
+    }
+    if (trustNotice?.open) return;
+    const notice = openDialog('action-dialog', `${dialogHeader('배포 확인', '사진을 고르기 전에 확인하세요.')}
+      <div class="action-body">
+        <p>${escape(trust.message)}</p>
+        <button type="button" class="button primary" data-trust>계속 선택</button>
+      </div>`);
+    trustNotice = notice;
+    notice.addEventListener('close', () => {
+      if (trustNotice === notice) trustNotice = null;
+    });
+    notice.querySelector('[data-trust]').addEventListener('click', () => {
+      trustSeen = true;
+      notice.close();
+      next();
+    });
+  }
+  startButton?.addEventListener('click', liveCamera ? startCamera : () => acknowledgeTrust(() => capture.click()));
   shutter?.addEventListener('click', () => void shoot());
-  dialog.querySelector('[data-file]')?.addEventListener('click', () => files.click());
+  dialog.querySelector('[data-file]')?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   function importInput(input) {
     input.addEventListener('change', async () => {
       await bring(input.files);
@@ -297,15 +329,25 @@ export function openScanner({ importOnly, append, onFinish }) {
   importInput(files);
   if (capture) importInput(capture);
   done.addEventListener('click', () => dialog.close());
-  drop?.addEventListener('click', () => files.click());
+  drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   drop?.addEventListener('dragover', (event) => {
     event.preventDefault();
+    if (!trustSeen) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      acknowledgeTrust();
+      return;
+    }
     if (!busy) drop.classList.add('over');
   });
   drop?.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop?.addEventListener('drop', (event) => {
     event.preventDefault();
     drop.classList.remove('over');
-    void bring(event.dataTransfer.files);
+    if (!trustSeen) {
+      acknowledgeTrust();
+      return;
+    }
+    if (!busy) void bring(event.dataTransfer.files);
   });
+  if (importOnly && trust.warnBeforePick) acknowledgeTrust();
 }

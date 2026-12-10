@@ -36,7 +36,7 @@ This is verified in `tests/scanner.test.js` using local fixtures while asserting
 
 ## HTTPS, Subpath, & Offline Verification
 
-- **HTTPS**: Camera access (`navigator.mediaDevices.getUserMedia`) and Service Worker registration require a secure context (`https://` or `http://localhost` / `http://127.0.0.1`). For remote device testing, serve `dist/` behind an HTTPS reverse proxy or tunnel.
+- **HTTPS**: Camera access (`navigator.mediaDevices.getUserMedia`) and Service Worker registration require a secure context (`https://` or `http://localhost` / `http://127.0.0.1`). For remote device testing, serve `dist/` behind an HTTPS reverse proxy or tunnel. Sensitive scans should be used on HTTPS or localhost. Plain HTTP means the deployment itself is outside the app's trust boundary: the page, and anyone who can change that deployment, can see chosen photos. Same-origin sharing is not isolation — storage is scoped to the origin, not a private vault separate from other pages on that origin. Choosing photos through the file input on plain HTTP remains available.
 - **Subpath Deployment**: `vite.config.js` builds with relative paths (`./`) so the app can be hosted at a subpath (e.g. `https://example.com/scanner/`).
 - **Offline Verification**:
   1. Run `npm run build && npm run preview`.
