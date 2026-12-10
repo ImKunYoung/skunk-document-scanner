@@ -12,8 +12,6 @@ export function importFileKey(file) {
   return `${file.name}\0${file.size}\0${file.lastModified}`;
 }
 
-// 한 배치 안에서는 시작 시점의 savedKeys로 한 번만 나눈다. 같은 배치에서
-// 같은 파일을 두 번 골랐다면 둘 다 가져오며, 건너뜀은 다음 배치부터 적용한다.
 export function partitionImport(files, savedKeys) {
   const pending = [];
   const skipped = [];
@@ -317,7 +315,6 @@ export function openScanner({ importOnly, append, onFinish }) {
     if (!chosen.length || busy) return;
     const { pending, skipped } = partitionImport(chosen, savedKeys);
     if (!pending.length) {
-      // 전부 건너뛴 배치에서는 직전 배치의 실패 목록과 재시도 경로를 지우지 않는다.
       say(describeSkippedImport(skipped));
       return;
     }

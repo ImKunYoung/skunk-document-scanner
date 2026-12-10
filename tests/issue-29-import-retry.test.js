@@ -157,7 +157,6 @@ async function validPngBase64(page) {
   });
 }
 
-// 고정 lastModified로 매번 같은 키의 File을 만들어 재선택해도 같은 파일로 본다.
 async function dropImport(page, validBytes, kinds) {
   await page.evaluate(({ bytes, picked }) => {
     const raw = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0));
@@ -172,11 +171,12 @@ async function dropImport(page, validBytes, kinds) {
 }
 
 async function waitForStatus(page, fragment) {
-  await page.waitForFunction((expected) => {
+  const expected = Array.isArray(fragment) ? fragment : [fragment];
+  await page.waitForFunction((fragments) => {
     const status = document.querySelector('.scan-status')?.textContent ?? '';
     const retry = document.querySelector('[data-retry-failed]');
-    return status.includes(expected) && retry && !retry.disabled;
-  }, fragment);
+    return fragments.every((item) => status.includes(item)) && retry && !retry.disabled;
+  }, expected);
 }
 
 test('mixed import shows the failed file, retry keeps prior failures, and successes are never duplicated', async (t) => {
@@ -199,23 +199,20 @@ test('mixed import shows the failed file, retry keeps prior failures, and succes
   await retry.waitFor({ state: 'visible' });
   assert.match(await failuresBox.textContent(), /broken\.png/);
 
-  // 재시도는 실패 파일만 다시 시도하므로 성공 페이지가 늘지 않는다.
   await retry.click();
   await waitForStatus(page, '파일 1개를 저장하지 못했어요');
   assert.equal(await doneText(), '완료 · 1장');
   await retry.waitFor({ state: 'visible' });
   assert.match(await failuresBox.textContent(), /broken\.png/);
 
-  // 전부 이미 저장한 파일만 다시 고르면 건너뜀 안내만 바뀌고 실패 목록·재시도는 남는다.
   await dropImport(page, validBytes, ['valid']);
   await waitForStatus(page, '이미 저장한 파일 1개(ok.png)');
   assert.equal(await doneText(), '완료 · 1장');
   await retry.waitFor({ state: 'visible' });
   assert.match(await failuresBox.textContent(), /broken\.png/);
 
-  // 원래 선택을 통째로 반복해도 성공한 파일은 건너뛰고 실패만 다시 시도한다.
   await dropImport(page, validBytes, ['valid', 'corrupt']);
-  await waitForStatus(page, '이미 저장한 파일 1개(ok.png)는 다시 추가하지 않았어요');
+  await waitForStatus(page, ['파일 1개를 저장하지 못했어요', '이미 저장한 파일 1개(ok.png)는 다시 추가하지 않았어요']);
   assert.equal(await doneText(), '완료 · 1장');
   await retry.waitFor({ state: 'visible' });
   assert.match(await failuresBox.textContent(), /broken\.png/);
