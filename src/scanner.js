@@ -12,6 +12,8 @@ export function importFileKey(file) {
   return `${file.name}\0${file.size}\0${file.lastModified}`;
 }
 
+// 한 배치 안에서는 시작 시점의 savedKeys로 한 번만 나눈다. 같은 배치에서
+// 같은 파일을 두 번 골랐다면 둘 다 가져오며, 건너뜀은 다음 배치부터 적용한다.
 export function partitionImport(files, savedKeys) {
   const pending = [];
   const skipped = [];
@@ -28,7 +30,7 @@ export function describeImportResult({ mode, attempted, savedFiles, failed, page
   if (savedFiles > 0) parts.push(`파일 ${attempted}개 중 ${savedFiles}개를 저장했어요.`);
   else if (attempted > 0) parts.push(`파일 ${attempted}개를 저장하지 못했어요.`);
   else parts.push('새로 저장한 파일이 없어요.');
-  if (mode === 'book' || pageCount !== savedFiles) parts.push(`페이지 ${pageCount}장.`);
+  if (savedFiles > 0 && (mode === 'book' || pageCount !== savedFiles)) parts.push(`페이지 ${pageCount}장.`);
   if (failures.length) {
     const detail = failures.map((item) => `${item.name} — ${item.reason}`).join(', ');
     parts.push(`실패 ${failures.length}개: ${detail}.`);
@@ -36,9 +38,15 @@ export function describeImportResult({ mode, attempted, savedFiles, failed, page
   return parts.join(' ');
 }
 
+export function describeSkippedImport(skipped = []) {
+  if (!skipped.length) return '';
+  const names = skipped.map((item) => item.name).join(', ');
+  return `이미 저장한 파일 ${skipped.length}개(${names})는 다시 추가하지 않았어요.`;
+}
+
 export function renderImportFailures(failures) {
   if (!failures?.length) return '';
-  return `<ul class="import-failures">${failures.map((item) => `<li>${escape(item.name)} — ${escape(item.reason)}</li>`).join('')}</ul>`;
+  return `<ul class="import-failure-list">${failures.map((item) => `<li>${escape(item.name)} — ${escape(item.reason)}</li>`).join('')}</ul>`;
 }
 
 
@@ -297,8 +305,8 @@ export function openScanner({ importOnly, append, onFinish }) {
 
   function showImportResult({ attempted, savedFiles, failed, pageCount, skipped }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
-    const skip = skipped ? ` 이미 저장한 파일 ${skipped}개는 다시 추가하지 않았어요.` : '';
-    say(`${summary}${skip}`);
+    const skip = describeSkippedImport(skipped);
+    say(skip ? `${summary} ${skip}` : summary);
     latestFailures = failed;
     failuresBox.innerHTML = renderImportFailures(failed);
     retryFailed.hidden = failed.length === 0;
@@ -309,10 +317,8 @@ export function openScanner({ importOnly, append, onFinish }) {
     if (!chosen.length || busy) return;
     const { pending, skipped } = partitionImport(chosen, savedKeys);
     if (!pending.length) {
-      latestFailures = [];
-      failuresBox.innerHTML = '';
-      retryFailed.hidden = true;
-      say(`이미 저장한 파일 ${skipped.length}개는 다시 추가하지 않았어요.`);
+      // 전부 건너뛴 배치에서는 직전 배치의 실패 목록과 재시도 경로를 지우지 않는다.
+      say(describeSkippedImport(skipped));
       return;
     }
     lock(true);
@@ -344,7 +350,7 @@ export function openScanner({ importOnly, append, onFinish }) {
         savedFiles,
         failed,
         pageCount,
-        skipped: skipped.length,
+        skipped,
       });
     } finally {
       lock(false);

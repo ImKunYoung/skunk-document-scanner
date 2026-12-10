@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { describeImportResult, importFileKey, partitionImport, renderImportFailures } from '../src/scanner.js';
+import { chromium } from 'playwright-core';
+import { build, preview } from 'vite';
+import { describeImportResult, describeSkippedImport, importFileKey, partitionImport, renderImportFailures } from '../src/scanner.js';
 
 function file(name, size, lastModified) {
   return { name, size, lastModified };
@@ -72,6 +77,34 @@ test('retry planning keeps only the failed file after a success key is recorded'
   assert.deepEqual(partitionImport(original, savedKeys).pending, [failed]);
 });
 
+test('book mode with no successes does not add a zero page phrase', () => {
+  const text = describeImportResult({
+    mode: 'book',
+    attempted: 1,
+    savedFiles: 0,
+    failed: [{ name: 'broken.png', reason: '이미지를 열 수 없습니다.' }],
+    pageCount: 0,
+  });
+  assert.equal(text.includes('페이지 0장'), false);
+  assert.match(text, /파일 1개를 저장하지 못했어요\./);
+});
+
+test('skipped summary names the skipped files', () => {
+  assert.equal(describeSkippedImport([]), '');
+  assert.equal(
+    describeSkippedImport([{ name: 'ok.png' }]),
+    '이미 저장한 파일 1개(ok.png)는 다시 추가하지 않았어요.',
+  );
+  assert.match(describeSkippedImport([{ name: 'a.png' }, { name: 'b.png' }]), /2개\(a\.png, b\.png\)/);
+});
+
+test('duplicate keys inside one batch are both pending', () => {
+  const picked = file('same.png', 7, 70);
+  const { pending, skipped } = partitionImport([picked, picked], new Set());
+  assert.deepEqual(pending, [picked, picked]);
+  assert.deepEqual(skipped, []);
+});
+
 test('a later failure does not drop an earlier success key', () => {
   const first = file('first.jpg', 4, 40);
   const failed = file('mid.jpg', 5, 50);
@@ -82,4 +115,108 @@ test('a later failure does not drop an earlier success key', () => {
   assert.deepEqual(pending, [failed, third]);
   assert.equal(savedKeys.has(importFileKey(first)), true);
   assert.equal(savedKeys.has(importFileKey(failed)), false);
+});
+
+async function startRetryApp(t) {
+  const work = await mkdtemp(join(tmpdir(), 'skunk-import-retry-'));
+  const outDir = join(work, 'site');
+  let server;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    if (server) await new Promise((resolve) => {
+      server.httpServer.close(resolve);
+      server.httpServer.closeAllConnections();
+    });
+    await rm(work, { recursive: true, force: true });
+  });
+  await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
+  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await chromium.launch({
+    executablePath: process.env.BROWSER_PATH || undefined,
+    headless: true,
+  });
+  return { browser, origin };
+}
+
+async function validPngBase64(page) {
+  return page.evaluate(() => {
+    const sheet = document.createElement('canvas');
+    sheet.width = 640;
+    sheet.height = 480;
+    const ctx = sheet.getContext('2d');
+    ctx.fillStyle = '#263e36';
+    ctx.fillRect(0, 0, 640, 480);
+    ctx.fillStyle = '#faf8f0';
+    ctx.fillRect(70, 50, 500, 380);
+    ctx.fillStyle = '#15231c';
+    ctx.font = 'bold 36px Arial';
+    ctx.fillText('SINGLE PAGE', 140, 240);
+    return sheet.toDataURL('image/png').split(',')[1];
+  });
+}
+
+// 고정 lastModified로 매번 같은 키의 File을 만들어 재선택해도 같은 파일로 본다.
+async function dropImport(page, validBytes, kinds) {
+  await page.evaluate(({ bytes, picked }) => {
+    const raw = Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0));
+    const make = (kind) => kind === 'valid'
+      ? new File([raw], 'ok.png', { type: 'image/png', lastModified: 111 })
+      : new File(['not-an-image'], 'broken.png', { type: 'image/png', lastModified: 222 });
+    const dataTransfer = new DataTransfer();
+    for (const kind of picked) dataTransfer.items.add(make(kind));
+    const dropZone = document.querySelector('.drop-zone');
+    dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  }, { bytes: validBytes, picked: kinds });
+}
+
+async function waitForStatus(page, fragment) {
+  await page.waitForFunction((expected) => {
+    const status = document.querySelector('.scan-status')?.textContent ?? '';
+    const retry = document.querySelector('[data-retry-failed]');
+    return status.includes(expected) && retry && !retry.disabled;
+  }, fragment);
+}
+
+test('mixed import shows the failed file, retry keeps prior failures, and successes are never duplicated', async (t) => {
+  const { browser, origin } = await startRetryApp(t);
+  const page = await browser.newPage();
+  t.after(async () => { await page.close(); });
+  await page.goto(origin, { waitUntil: 'networkidle' });
+  const validBytes = await validPngBase64(page);
+
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  await dialog.waitFor({ state: 'visible' });
+  const retry = dialog.locator('[data-retry-failed]');
+  const failuresBox = dialog.locator('[data-import-failures]');
+  const doneText = () => dialog.locator('[data-done]').textContent();
+
+  await dropImport(page, validBytes, ['valid', 'corrupt']);
+  await waitForStatus(page, '파일 2개 중 1개');
+  assert.equal(await doneText(), '완료 · 1장');
+  await retry.waitFor({ state: 'visible' });
+  assert.match(await failuresBox.textContent(), /broken\.png/);
+
+  // 재시도는 실패 파일만 다시 시도하므로 성공 페이지가 늘지 않는다.
+  await retry.click();
+  await waitForStatus(page, '파일 1개를 저장하지 못했어요');
+  assert.equal(await doneText(), '완료 · 1장');
+  await retry.waitFor({ state: 'visible' });
+  assert.match(await failuresBox.textContent(), /broken\.png/);
+
+  // 전부 이미 저장한 파일만 다시 고르면 건너뜀 안내만 바뀌고 실패 목록·재시도는 남는다.
+  await dropImport(page, validBytes, ['valid']);
+  await waitForStatus(page, '이미 저장한 파일 1개(ok.png)');
+  assert.equal(await doneText(), '완료 · 1장');
+  await retry.waitFor({ state: 'visible' });
+  assert.match(await failuresBox.textContent(), /broken\.png/);
+
+  // 원래 선택을 통째로 반복해도 성공한 파일은 건너뛰고 실패만 다시 시도한다.
+  await dropImport(page, validBytes, ['valid', 'corrupt']);
+  await waitForStatus(page, '이미 저장한 파일 1개(ok.png)는 다시 추가하지 않았어요');
+  assert.equal(await doneText(), '완료 · 1장');
+  await retry.waitFor({ state: 'visible' });
+  assert.match(await failuresBox.textContent(), /broken\.png/);
 });
