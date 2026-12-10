@@ -155,33 +155,48 @@ async function startApp(t, camera = false, host = '127.0.0.1') {
   return { browser, origin };
 }
 
-test('insecure HTTP camera fallback saves photos and keeps multi-file import', { timeout: 15_000 }, async (t) => {
+test('insecure HTTP camera fallback saves photos and keeps multi-file import', { timeout: 30_000 }, async (t) => {
   const { browser, origin } = await startApp(t, false, 'scanner.test');
   const page = await browser.newPage();
   await page.goto(origin);
   assert.equal(await page.evaluate(() => window.isSecureContext), false);
   await page.getByRole('button', { name: '새 스캔' }).click();
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('dialog', { name: '새 스캔' });
   assert.equal(await dialog.getByLabel('자동 촬영').count(), 0);
   const photo = {
     name: 'capture.png',
     mimeType: 'image/png',
     buffer: await readFile(new URL('../public/scan-512.png', import.meta.url)),
   };
-  async function choose(name) {
-    const [chooser] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 5000 }),
-      dialog.getByRole('button', { name }).click(),
-    ]);
-    return chooser;
-  }
-  const capture = await choose('사진 촬영');
+  let chooserCount = 0;
+  page.on('filechooser', () => { chooserCount += 1; });
+  await dialog.getByRole('button', { name: '사진 촬영' }).click();
+  const trust = page.getByRole('dialog', { name: '배포 확인' });
+  await trust.getByRole('button', { name: '계속 선택' }).waitFor();
+  assert.match(await trust.locator('.action-body p').textContent(), /배포 신뢰/);
+  assert.equal(chooserCount, 0);
+  await trust.getByRole('button', { name: '닫기' }).click();
+  await trust.waitFor({ state: 'detached' });
+  assert.equal(chooserCount, 0);
+  assert.equal(await dialog.count(), 1);
+
+  await dialog.getByRole('button', { name: '사진 촬영' }).click();
+  await trust.getByRole('button', { name: '계속 선택' }).waitFor();
+  assert.equal(chooserCount, 0);
+  const [capture] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 5000 }),
+    trust.getByRole('button', { name: '계속 선택' }).click(),
+  ]);
   assert.equal(await capture.element().getAttribute('capture'), 'environment');
   assert.equal(capture.isMultiple(), false);
   await capture.setFiles(photo);
   await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
 
-  const picker = await choose('사진 선택');
+  const [picker] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 5000 }),
+    dialog.getByRole('button', { name: '사진 선택' }).click(),
+  ]);
+  assert.equal(chooserCount, 2);
   assert.equal(await picker.element().getAttribute('capture'), null);
   await picker.setFiles([photo, { ...photo, name: 'second.png' }]);
   await dialog.getByRole('button', { name: '완료 · 3장' }).click();

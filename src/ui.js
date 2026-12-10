@@ -46,12 +46,16 @@ export function requestDialogClose(dialog) {
   return true;
 }
 
+let dialogTitleSerial = 0;
+
 export function openDialog(className, content, onClose) {
   const previous = document.activeElement;
   const dialog = document.createElement('dialog');
+  const titleId = document.getElementById('dialog-title') ? `dialog-title-${dialogTitleSerial += 1}` : 'dialog-title';
   dialog.className = className;
-  dialog.setAttribute('aria-labelledby', 'dialog-title');
+  dialog.setAttribute('aria-labelledby', titleId);
   dialog.innerHTML = content;
+  if (titleId !== 'dialog-title') dialog.querySelector('#dialog-title')?.setAttribute('id', titleId);
   dialog.addEventListener('click', (event) => {
     if (event.target.closest('[data-close]')) requestDialogClose(dialog);
   });
