@@ -280,7 +280,7 @@ test('camera recovers in the same dialog after track end and permission error wi
   assert.equal(await startButton.textContent(), '카메라 켜기');
   await startButton.click();
   await dialog.locator('.camera-outline:not([hidden])').waitFor();
-  assert.equal(await video.isVisible(), true);
+  await video.waitFor({ state: 'visible' });
   assert.equal(await shutter.isDisabled(), false);
 
   await shutter.click();
@@ -324,7 +324,7 @@ test('camera recovers in the same dialog after track end and permission error wi
   await page.evaluate(() => window.__cameraMock.setBehavior('live', 'PAGE TWO'));
   await dialog.getByRole('button', { name: '카메라 다시 켜기' }).click();
   await dialog.locator('.camera-outline:not([hidden])').waitFor();
-  assert.equal(await video.isVisible(), true);
+  await video.waitFor({ state: 'visible' });
   assert.equal(await shutter.isDisabled(), false);
   assert.equal(await dialog.locator('[data-done]').textContent(), '완료 · 1장');
 
