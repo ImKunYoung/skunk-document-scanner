@@ -101,7 +101,7 @@ export function libraryResults(docs, query, imageURL) {
       <span class="page-chip">${doc.pageCount}장</span></span>
     <span class="card-name">${escape(doc.title)}</span>
     <span class="card-date">${date(doc.updatedAt)} ${doc.ocrTexts.length ? '<span class="ocr-chip">OCR</span>' : ''}</span>
-    </button>${hits.length ? `<ul class="search-hits">${hits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}" aria-label="${escape(hit.pageNumber)}페이지 열기">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more">외 ${omitted}페이지</li>` : ''}</ul>` : ''}
+    </button>${hits.length ? `<ul class="search-hits">${hits.map((hit) => `<li><button type="button" data-action="open" data-id="${escape(doc.id)}" data-page="${escape(hit.pageId)}">${escape(hit.pageNumber)}페이지 · ${escape(hit.excerpt)}</button></li>`).join('')}${omitted ? `<li class="search-hits-more">외 ${omitted}페이지</li>` : ''}</ul>` : ''}
   </div>`;
   }).join('')}</div>`;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SEARCH_EXCERPT_LIMIT, collectOcrPages, openLibrary, searchExcerpts } from '../src/store.js';
+import { SEARCH_EXCERPT_LIMIT, collectOcrPages, normalized, openLibrary, searchExcerpts } from '../src/store.js';
 import { libraryResults } from '../src/views.js';
 
 function page(id, text) {
@@ -33,6 +33,12 @@ test('ocr page numbers follow document order, not ocr-only order', () => {
     ocrTexts: ['둘째에서 찾음'],
     matches: hits,
   }], '찾음', () => ''), /1페이지/);
+});
+
+test('normalized is the shared search normalization for missing and wide text', () => {
+  assert.equal(normalized(null), '');
+  assert.equal(normalized(undefined), '');
+  assert.equal(normalized('ＡＢＣ'), 'abc');
 });
 
 test('reordering and deleting pages changes collectOcrPages', () => {
@@ -135,7 +141,8 @@ test('search excerpts are capped per document and report omitted pages', () => {
     matches: hits,
   }], '검색어', () => '');
   assert.match(html, /외 2페이지/);
-  assert.match(html, /aria-label="1페이지 열기"/);
+  assert.match(html, />1페이지 · 공통 검색어 1<\/button>/);
+  assert.doesNotMatch(html, /aria-label="1페이지 열기"/);
   assert.equal((html.match(/data-page=/g) ?? []).length, SEARCH_EXCERPT_LIMIT);
 });
 

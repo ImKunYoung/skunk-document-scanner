@@ -36,7 +36,7 @@ export function collectOcrPages(pages) {
   return { ocrTexts, ocrPages };
 }
 
-function normalized(value) {
+export function normalized(value) {
   return String(value ?? '').normalize('NFKC').toLowerCase();
 }
 
