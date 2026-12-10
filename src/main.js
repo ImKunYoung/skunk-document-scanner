@@ -2,7 +2,7 @@ import './style.css';
 import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
 import { openEditor } from './editor.js';
 import { openScanner } from './scanner.js';
-import { openLibrary } from './store.js';
+import { collectOcrPages, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { documentView, frame, libraryResults, libraryView } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
@@ -23,6 +23,8 @@ let pageId;
 let urls = new Map();
 let query = '';
 let sort = 'newest';
+const legacyOcrPages = new Map();
+const legacyLoads = new Map();
 let reordering = false;
 let pendingEditor;
 let historyPop = false;
@@ -47,12 +49,48 @@ function media(render) {
   urls = next;
 }
 
+function scheduleLegacyExcerpts(doc, needle) {
+  const key = `${doc.id}:${doc.revision ?? 0}`;
+  if (legacyOcrPages.has(key) || legacyLoads.has(key)) return;
+  const revision = doc.revision ?? 0;
+  const pending = library.get(doc.id).then((live) => {
+    const current = summaries.get(doc.id);
+    if (!live || !current || (current.revision ?? 0) !== revision) return;
+    legacyOcrPages.set(key, collectOcrPages(live.pages).ocrPages);
+    if (!activeDoc && query.trim()) refreshResults();
+  }).finally(() => {
+    if (legacyLoads.get(key) === pending) legacyLoads.delete(key);
+  });
+  legacyLoads.set(key, pending);
+}
+
 function refreshResults() {
   const needle = normalize(query.trim());
   const visible = [...summaries.values()].filter((doc) => !needle || normalize(doc.title).includes(needle) ||
     doc.ocrTexts.some((text) => normalize(text).includes(needle)));
   visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
     sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
+  for (const doc of visible) {
+    if (!needle) {
+      delete doc.matches;
+      continue;
+    }
+    if (doc.ocrPages) {
+      doc.matches = searchExcerpts(doc, query);
+      continue;
+    }
+    if (!doc.ocrTexts.some((text) => normalize(text).includes(needle))) {
+      doc.matches = [];
+      continue;
+    }
+    const key = `${doc.id}:${doc.revision ?? 0}`;
+    const pages = legacyOcrPages.get(key);
+    if (pages) doc.matches = searchExcerpts({ ocrPages: pages }, query);
+    else {
+      doc.matches = [];
+      scheduleLegacyExcerpts(doc, needle);
+    }
+  }
   app.querySelector('#doc-count').textContent = `${visible.length}개`;
   media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL); });
 }
@@ -97,10 +135,11 @@ function go(doc, selected, replace = false) {
   if (moved) window.scrollTo(0, 0);
 }
 
-async function openDocument(id, replace = false) {
+async function openDocument(docId, replace = false, page) {
   const request = ++navigation;
-  const doc = !summaries.has(id) ? null : activeDoc?.id === id ? activeDoc : await library.get(id);
-  if (request === navigation) go(doc ?? null, undefined, replace);
+  const doc = !summaries.has(docId) ? null : activeDoc?.id === docId ? activeDoc : await library.get(docId);
+  const selected = page && doc?.pages.some((item) => item.id === page) ? page : undefined;
+  if (request === navigation) go(doc ?? null, selected, replace);
 }
 
 async function saveDoc(doc, options) {
@@ -233,7 +272,7 @@ app.addEventListener('click', async (event) => {
   try {
     switch (action) {
       case 'home': go(null); break;
-      case 'open': await openDocument(selected); break;
+      case 'open': await openDocument(selected, false, button.dataset.page); break;
       case 'page': {
         pageId = selected;
         const oldTop = app.querySelector('.page-list').scrollTop;

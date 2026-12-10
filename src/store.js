@@ -24,10 +24,63 @@ function result(request) {
   });
 }
 
-function summarize({ id, title, updatedAt, pages, revision = 0 }) {
+export function collectOcrPages(pages) {
   const ocrTexts = [];
-  for (const page of pages) if (page.ocr?.text) ocrTexts.push(page.ocr.text);
-  return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, revision };
+  const ocrPages = [];
+  pages.forEach((page, index) => {
+    const text = page.ocr?.text;
+    if (!text) return;
+    ocrTexts.push(text);
+    ocrPages.push({ id: page.id, number: index + 1, text });
+  });
+  return { ocrTexts, ocrPages };
+}
+
+function normalized(value) {
+  return String(value ?? '').normalize('NFKC').toLowerCase();
+}
+
+function mapNormIndex(original, normIndex) {
+  if (normIndex <= 0) return 0;
+  let previous = 0;
+  for (let index = 1; index <= original.length; index += 1) {
+    const length = normalized(original.slice(0, index)).length;
+    if (length === normIndex) return index;
+    if (length > normIndex) return index - 1;
+    if (length < previous) return -1;
+    previous = length;
+  }
+  return -1;
+}
+
+function excerptFor(original, normIndex, normLength) {
+  const start = mapNormIndex(original, normIndex);
+  const end = mapNormIndex(original, normIndex + normLength);
+  if (start < 0 || end < 0 || end < start) {
+    const head = original.slice(0, 72);
+    return head.length < original.length ? `${head}…` : head;
+  }
+  const from = Math.max(0, start - 36);
+  const to = Math.min(original.length, end + 36);
+  return `${from > 0 ? '…' : ''}${original.slice(from, to)}${to < original.length ? '…' : ''}`;
+}
+
+export function searchExcerpts(summary, query) {
+  const needle = normalized(String(query ?? '').trim());
+  if (!needle || !summary?.ocrPages) return [];
+  const hits = [];
+  for (const page of summary.ocrPages) {
+    const text = String(page.text ?? '');
+    const at = normalized(text).indexOf(needle);
+    if (at < 0) continue;
+    hits.push({ pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) });
+  }
+  return hits;
+}
+
+function summarize({ id, title, updatedAt, pages, revision = 0 }) {
+  const { ocrTexts, ocrPages } = collectOcrPages(pages);
+  return { id, title, updatedAt, pageCount: pages.length, cover: pages[0]?.image ?? null, ocrTexts, ocrPages, revision };
 }
 
 export async function openLibrary({ onBlocked } = {}) {
@@ -145,8 +198,9 @@ export async function openLibrary({ onBlocked } = {}) {
       let summary;
       await write(stores, doc, (tx, current, fail) => {
         const docs = tx.objectStore('documents');
+        const added = collectOcrPages(pages);
         const ocrTexts = current ? [...current.ocrTexts] : [];
-        for (const page of pages) if (page.ocr?.text) ocrTexts.push(page.ocr.text);
+        ocrTexts.push(...added.ocrTexts);
         summary = {
           id: doc.id,
           title: doc.title,
@@ -156,6 +210,10 @@ export async function openLibrary({ onBlocked } = {}) {
           ocrTexts,
           revision: nextRevision,
         };
+        if (!current || current.ocrPages) {
+          const offset = current?.pageCount ?? 0;
+          summary.ocrPages = [...(current?.ocrPages ?? []), ...added.ocrPages.map((page) => ({ ...page, number: page.number + offset }))];
+        }
         // Tail keeps only a count. Each new page is its own ordered record,
         // so an append rewrites a fixed-size index instead of every page id.
         const putIncremental = (start) => {
