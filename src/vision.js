@@ -6,6 +6,7 @@ const MAX_PAGE_SIDE = 3072;
 const MAX_PIXELS = 8 * 1024 * 1024;
 const REFUSE_SIDE = 16384;
 const REFUSE_PIXELS = 48 * 1024 * 1024;
+const HEADER_BYTES = 256 * 1024;
 const TOO_LARGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 const CROP_ERROR = '문서 영역이 올바르지 않습니다. 네 모서리를 왼쪽 위부터 시계 방향으로, 서로 겹치지 않게 맞춰 주세요.';
 
@@ -165,20 +166,24 @@ export function decodePlan(info) {
 }
 
 export async function decodeImage(blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const plan = decodePlan(readImageHeader(bytes));
+  let plan = { mode: 'full' };
+  try {
+    const bytes = new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer());
+    plan = decodePlan(readImageHeader(bytes));
+  } catch {
+  }
   if (plan.mode === 'refuse') throw new Error(TOO_LARGE);
-  if (plan.mode === 'resize') {
-    if (typeof createImageBitmap !== 'function') throw new Error(TOO_LARGE);
+  if (plan.mode === 'resize' && typeof createImageBitmap === 'function') {
     try {
-      return await createImageBitmap(blob, {
+      const bitmap = await createImageBitmap(blob, {
         imageOrientation: 'from-image',
         resizeWidth: plan.width,
         resizeHeight: plan.height,
         resizeQuality: 'high',
       });
+      if (bitmap.width === plan.width && bitmap.height === plan.height) return bitmap;
+      bitmap.close?.();
     } catch {
-      throw new Error(TOO_LARGE);
     }
   }
   if (typeof createImageBitmap === 'function') {
@@ -188,7 +193,7 @@ export async function decodeImage(blob) {
       // Some browser decoders support additional formats only via <img>.
     }
   }
-  const url = URL.createObjectURL(new Blob([bytes], { type: blob.type }));
+  const url = URL.createObjectURL(blob);
   try {
     return await new Promise((resolve, reject) => {
       const image = new Image();

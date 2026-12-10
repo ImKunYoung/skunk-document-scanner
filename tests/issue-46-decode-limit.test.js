@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { decodePlan, orientedSize, readImageHeader } from '../src/vision.js';
+import { decodeImage, decodePlan, orientedSize, readImageHeader } from '../src/vision.js';
 
 const MAX_SIDE = 4096;
 const MAX_PIXELS = 8 * 1024 * 1024;
 
-function jpeg(width, height, orientation = 0) {
-  const sof = Uint8Array.from([
+function sof(width, height) {
+  return Uint8Array.from([
     0xff, 0xc0, 0x00, 0x0b, 0x08,
     height >> 8, height & 0xff,
     width >> 8, width & 0xff,
     0x01, 0x01, 0x11, 0x00,
   ]);
-  if (!orientation) return Uint8Array.from([0xff, 0xd8, ...sof, 0xff, 0xd9]);
+}
+
+function jpeg(width, height, orientation = 0) {
+  if (!orientation) return Uint8Array.from([0xff, 0xd8, ...sof(width, height), 0xff, 0xd9]);
   const exif = Uint8Array.from([
     0xff, 0xe1, 0x00, 0x22,
     0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
@@ -22,7 +25,20 @@ function jpeg(width, height, orientation = 0) {
     orientation, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00,
   ]);
-  return Uint8Array.from([0xff, 0xd8, ...exif, ...sof, 0xff, 0xd9]);
+  return Uint8Array.from([0xff, 0xd8, ...exif, ...sof(width, height), 0xff, 0xd9]);
+}
+
+function jpegBigEndian(width, height, orientation) {
+  const exif = Uint8Array.from([
+    0xff, 0xe1, 0x00, 0x22,
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+    0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08,
+    0x00, 0x01,
+    0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+    0x00, orientation, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+  return Uint8Array.from([0xff, 0xd8, ...exif, ...sof(width, height), 0xff, 0xd9]);
 }
 
 function png(width, height) {
@@ -54,6 +70,68 @@ function webp(width, height) {
   bytes[28] = canvasHeight >> 8;
   bytes[29] = canvasHeight >> 16;
   return bytes;
+}
+
+function fakeBitmap(width, height) {
+  return {
+    width,
+    height,
+    closed: false,
+    close() { this.closed = true; },
+  };
+}
+
+function fakeBlob(bytes) {
+  return {
+    type: 'image/png',
+    sliceCalls: [],
+    fullReads: 0,
+    slice(start, end) {
+      this.sliceCalls.push([start, end]);
+      const part = bytes.subarray(start, end).slice();
+      return { arrayBuffer: async () => part.buffer };
+    },
+    async arrayBuffer() {
+      this.fullReads += 1;
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
+  };
+}
+
+async function withCreateImageBitmap(stub, run) {
+  const previous = globalThis.createImageBitmap;
+  if (stub === undefined) delete globalThis.createImageBitmap;
+  else globalThis.createImageBitmap = stub;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = previous;
+  }
+}
+
+async function withImageFallback(run) {
+  const previousImage = globalThis.Image;
+  const previousCreateObjectURL = URL.createObjectURL;
+  const previousRevokeObjectURL = URL.revokeObjectURL;
+  const seen = { urlFor: undefined, revoked: undefined };
+  globalThis.Image = class FakeImage {
+    set src(value) {
+      this.url = value;
+      this.onload?.();
+    }
+    get src() { return this.url; }
+  };
+  URL.createObjectURL = (value) => { seen.urlFor = value; return 'blob:fake'; };
+  URL.revokeObjectURL = (value) => { seen.revoked = value; };
+  try {
+    return await run(seen);
+  } finally {
+    if (previousImage === undefined) delete globalThis.Image;
+    else globalThis.Image = previousImage;
+    URL.createObjectURL = previousCreateObjectURL;
+    URL.revokeObjectURL = previousRevokeObjectURL;
+  }
 }
 
 test('JPEG SOF dimensions and EXIF orientation', () => {
@@ -96,4 +174,104 @@ test('WebP VP8X is read and unknown bytes plan full', () => {
   assert.equal(readImageHeader(junk), null);
   assert.deepEqual(decodePlan(null), { mode: 'full' });
   assert.deepEqual(decodePlan(readImageHeader(junk)), { mode: 'full' });
+});
+
+test('a rotated 8000x6000 JPEG plans a resize with swapped dimensions', () => {
+  assert.deepEqual(decodePlan(readImageHeader(jpeg(8000, 6000, 6))), { mode: 'resize', width: 2508, height: 3344 });
+});
+
+test('big-endian EXIF orientation is read', () => {
+  assert.deepEqual(readImageHeader(jpegBigEndian(120, 80, 8)), { width: 120, height: 80, orientation: 8 });
+  assert.deepEqual(decodePlan(readImageHeader(jpegBigEndian(8000, 6000, 6))), { mode: 'resize', width: 2508, height: 3344 });
+});
+
+test('refuse limits are exclusive', () => {
+  assert.equal(decodePlan(readImageHeader(png(16384, 100))).mode, 'resize');
+  assert.equal(decodePlan(readImageHeader(png(16384, 3072))).mode, 'resize');
+  assert.equal(decodePlan(readImageHeader(png(16385, 100))).mode, 'refuse');
+  assert.equal(decodePlan(readImageHeader(png(16384, 3073))).mode, 'refuse');
+});
+
+test('a truncated header plans full', () => {
+  assert.equal(readImageHeader(jpeg(8000, 6000, 6).subarray(0, 20)), null);
+  assert.equal(readImageHeader(jpeg(8000, 6000).subarray(0, 8)), null);
+  assert.deepEqual(decodePlan(readImageHeader(jpeg(8000, 6000).subarray(0, 8))), { mode: 'full' });
+});
+
+test('decodeImage reads only the header slice and returns a matching resize', async () => {
+  const bytes = new Uint8Array(300 * 1024);
+  bytes.set(png(8000, 6000));
+  const blob = fakeBlob(bytes);
+  const bitmap = fakeBitmap(3344, 2508);
+  const calls = [];
+  const result = await withCreateImageBitmap(async (...args) => {
+    calls.push(args);
+    return bitmap;
+  }, () => decodeImage(blob));
+  assert.equal(result, bitmap);
+  assert.deepEqual(blob.sliceCalls, [[0, 256 * 1024]]);
+  assert.equal(blob.fullReads, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], blob);
+  assert.deepEqual(calls[0][1], {
+    imageOrientation: 'from-image',
+    resizeWidth: 3344,
+    resizeHeight: 2508,
+    resizeQuality: 'high',
+  });
+});
+
+test('decodeImage falls back to a full decode when resize rejects', async () => {
+  const blob = fakeBlob(png(4032, 3024));
+  const bitmap = fakeBitmap(4032, 3024);
+  const calls = [];
+  const result = await withCreateImageBitmap(async (...args) => {
+    calls.push(args);
+    if (args[1]?.resizeWidth) throw new Error('resize unsupported');
+    return bitmap;
+  }, () => decodeImage(blob));
+  assert.equal(result, bitmap);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1][1], { imageOrientation: 'from-image' });
+});
+
+test('decodeImage falls back to a full decode when resize returns swapped dimensions', async () => {
+  const blob = fakeBlob(jpeg(8000, 6000, 6));
+  const swapped = fakeBitmap(3344, 2508);
+  const bitmap = fakeBitmap(6000, 8000);
+  const calls = [];
+  const result = await withCreateImageBitmap(async (...args) => {
+    calls.push(args);
+    return args[1]?.resizeWidth ? swapped : bitmap;
+  }, () => decodeImage(blob));
+  assert.equal(result, bitmap);
+  assert.equal(swapped.closed, true);
+  assert.equal(calls.length, 2);
+});
+
+test('decodeImage falls back to an img decode without createImageBitmap', async () => {
+  const blob = fakeBlob(png(8000, 6000));
+  const result = await withImageFallback(async (seen) => {
+    const image = await withCreateImageBitmap(undefined, () => decodeImage(blob));
+    assert.equal(seen.urlFor, blob);
+    assert.equal(seen.revoked, 'blob:fake');
+    return image;
+  });
+  assert.equal(result.url, 'blob:fake');
+  assert.deepEqual(blob.sliceCalls, [[0, 256 * 1024]]);
+  assert.equal(blob.fullReads, 0);
+});
+
+test('decodeImage refuses an oversized header without decoding', async () => {
+  const blob = fakeBlob(png(20000, 20000));
+  let calls = 0;
+  await withCreateImageBitmap(async () => {
+    calls += 1;
+    return fakeBitmap(20000, 20000);
+  }, async () => {
+    await assert.rejects(() => decodeImage(blob), /너무 커서 안전하게 열 수 없어요/);
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(blob.sliceCalls, [[0, 256 * 1024]]);
+  assert.equal(blob.fullReads, 0);
 });
