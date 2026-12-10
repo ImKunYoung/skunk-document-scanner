@@ -4,6 +4,9 @@ const GUTTER_SIDE = 400;
 const MAX_SOURCE_SIDE = 4096;
 const MAX_PAGE_SIDE = 3072;
 const MAX_PIXELS = 8 * 1024 * 1024;
+const REFUSE_SIDE = 16384;
+const REFUSE_PIXELS = 48 * 1024 * 1024;
+const TOO_LARGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
 const CROP_ERROR = '문서 영역이 올바르지 않습니다. 네 모서리를 왼쪽 위부터 시계 방향으로, 서로 겹치지 않게 맞춰 주세요.';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -40,7 +43,144 @@ function drawSource(source, canvas, readPixels = false) {
   return ctx;
 }
 
+function u16(bytes, offset, little) {
+  return little ? bytes[offset] | (bytes[offset + 1] << 8) : (bytes[offset] << 8) | bytes[offset + 1];
+}
+
+function u32(bytes, offset, little) {
+  const value = little
+    ? bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)
+    : (bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+  return value >>> 0;
+}
+
+function exifOrientation(bytes, start, length) {
+  if (length < 14) return 0;
+  if (bytes[start] !== 0x45 || bytes[start + 1] !== 0x78 || bytes[start + 2] !== 0x69 || bytes[start + 3] !== 0x66 ||
+    bytes[start + 4] !== 0 || bytes[start + 5] !== 0) return 0;
+  const tiff = start + 6;
+  const end = start + length;
+  const little = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
+  const big = bytes[tiff] === 0x4d && bytes[tiff + 1] === 0x4d;
+  if ((!little && !big) || tiff + 8 > end || u16(bytes, tiff + 2, little) !== 0x2a) return 0;
+  const ifd = tiff + u32(bytes, tiff + 4, little);
+  if (ifd < tiff + 8 || ifd + 2 > end) return 0;
+  const count = u16(bytes, ifd, little);
+  let pos = ifd + 2;
+  for (let i = 0; i < count; i += 1) {
+    if (pos + 12 > end) return 0;
+    if (u16(bytes, pos, little) === 0x0112) {
+      const type = u16(bytes, pos + 2, little);
+      const n = u32(bytes, pos + 4, little);
+      if (type !== 3 || n !== 1) return 1;
+      const value = u16(bytes, pos + 8, little);
+      return value >= 1 && value <= 8 ? value : 1;
+    }
+    pos += 12;
+  }
+  return 0;
+}
+
+function readJpegHeader(bytes) {
+  let offset = 2;
+  let width = 0;
+  let height = 0;
+  let orientation = 1;
+  let sawOrientation = false;
+  let found = false;
+  while (offset + 1 < bytes.length) {
+    if (bytes[offset] !== 0xff) return found ? { width, height, orientation } : null;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) break;
+    const marker = bytes[offset];
+    offset += 1;
+    if (marker === 0xd9) break;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > bytes.length) break;
+    const length = u16(bytes, offset, false);
+    if (length < 2 || offset + length > bytes.length) break;
+    if (marker === 0xe1 && !sawOrientation) {
+      const value = exifOrientation(bytes, offset + 2, length - 2);
+      if (value) {
+        orientation = value;
+        sawOrientation = true;
+      }
+    } else if (!found && (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && length >= 7) {
+      height = u16(bytes, offset + 3, false);
+      width = u16(bytes, offset + 5, false);
+      found = width > 0 && height > 0;
+    }
+    if (marker === 0xda) break;
+    offset += length;
+  }
+  return found ? { width, height, orientation } : null;
+}
+
+function readPngHeader(bytes) {
+  if (bytes.length < 24) return null;
+  if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return null;
+  const width = u32(bytes, 16, false);
+  const height = u32(bytes, 20, false);
+  if (!width || !height) return null;
+  return { width, height, orientation: 1 };
+}
+
+function readWebpHeader(bytes) {
+  if (bytes.length < 30) return null;
+  if (bytes[12] !== 0x56 || bytes[13] !== 0x50 || bytes[14] !== 0x38 || bytes[15] !== 0x58) return null;
+  const size = u32(bytes, 16, true);
+  if (size < 10) return null;
+  const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+  const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+  if (!width || !height) return null;
+  return { width, height, orientation: 1 };
+}
+
+export function readImageHeader(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 8) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return readJpegHeader(bytes);
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return readPngHeader(bytes);
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return readWebpHeader(bytes);
+  return null;
+}
+
+export function orientedSize(width, height, orientation) {
+  if (orientation >= 5 && orientation <= 8) return { width: height, height: width };
+  return { width, height };
+}
+
+export function decodePlan(info) {
+  if (!info) return { mode: 'full' };
+  const { width, height } = orientedSize(info.width, info.height, info.orientation || 1);
+  const side = Math.max(width, height);
+  const pixels = width * height;
+  if (!(side > 0) || side > REFUSE_SIDE || pixels > REFUSE_PIXELS) return { mode: 'refuse' };
+  if (side > MAX_SOURCE_SIDE || pixels > MAX_PIXELS) {
+    const [fittedWidth, fittedHeight] = fit(width, height, MAX_SOURCE_SIDE, MAX_PIXELS);
+    return { mode: 'resize', width: fittedWidth, height: fittedHeight };
+  }
+  return { mode: 'full' };
+}
+
 export async function decodeImage(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const plan = decodePlan(readImageHeader(bytes));
+  if (plan.mode === 'refuse') throw new Error(TOO_LARGE);
+  if (plan.mode === 'resize') {
+    if (typeof createImageBitmap !== 'function') throw new Error(TOO_LARGE);
+    try {
+      return await createImageBitmap(blob, {
+        imageOrientation: 'from-image',
+        resizeWidth: plan.width,
+        resizeHeight: plan.height,
+        resizeQuality: 'high',
+      });
+    } catch {
+      throw new Error(TOO_LARGE);
+    }
+  }
   if (typeof createImageBitmap === 'function') {
     try {
       return await createImageBitmap(blob, { imageOrientation: 'from-image' });
@@ -48,7 +188,7 @@ export async function decodeImage(blob) {
       // Some browser decoders support additional formats only via <img>.
     }
   }
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(new Blob([bytes], { type: blob.type }));
   try {
     return await new Promise((resolve, reject) => {
       const image = new Image();
