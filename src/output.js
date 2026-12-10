@@ -182,15 +182,62 @@ function searchLines(page) {
   return text.split(/\r\n?|\n/).map((line) => ({ text: line }));
 }
 
+function createFontSupport(font) {
+  const fkFont = font.embedder?.font;
+  if (typeof fkFont?.hasGlyphForCodePoint === 'function') {
+    return (codePoint) => fkFont.hasGlyphForCodePoint(codePoint);
+  }
+  const set = new Set(font.getCharacterSet());
+  return (codePoint) => set.has(codePoint);
+}
+
+function segmentLine(line, supportsPrimary, supportsSymbol) {
+  const runs = [];
+  for (const ch of line) {
+    const codePoint = ch.codePointAt(0);
+    const type = supportsPrimary(codePoint)
+      ? 'primary'
+      : supportsSymbol(codePoint)
+        ? 'symbol'
+        : 'unsupported';
+    const last = runs[runs.length - 1];
+    if (last && last.type === type) {
+      last.text += ch;
+    } else {
+      runs.push({ type, text: ch });
+    }
+  }
+  return runs;
+}
+
+function isLayoutSpace(ch) {
+  return /^\s$/u.test(ch);
+}
+
+function hasNonSpaceCharacter(text) {
+  for (const ch of text) {
+    if (!isLayoutSpace(ch)) return true;
+  }
+  return false;
+}
+
 async function makePdf(doc, fitA4) {
   const {
-    PDFDocument, PageSizes, TextRenderingMode, beginText, endText, popGraphicsState,
-    pushGraphicsState, setTextRenderingMode,
+    PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
+    popGraphicsState, pushGraphicsState, setTextRenderingMode,
   } = await import('pdf-lib');
   const pdf = await PDFDocument.create();
   pdf.setTitle(doc.title);
   let font;
-  for (const source of doc.pages) {
+  let supportsPrimary;
+  let symbolFont;
+  let supportsSymbol;
+  const unsupportedChars = new Set();
+  const unsupportedPages = new Set();
+  const fallbackChars = new Set();
+  let hasSearchableText = false;
+
+  for (const [pageIndex, source] of doc.pages.entries()) {
     const image = await pdf.embedJpg(await source.image.arrayBuffer());
     const { width, height } = fitA4
       ? image.scaleToFit(...PageSizes.A4)
@@ -207,26 +254,96 @@ async function makePdf(doc, fitA4) {
       ]);
       pdf.registerFontkit(fontkit);
       font = await pdf.embedFont(fontBytes, { subset: true });
+      supportsPrimary = createFontSupport(font);
     }
+    const ensureSymbolSupport = async () => {
+      if (!symbolFont) {
+        symbolFont = await pdf.embedFont(StandardFonts.Symbol);
+        supportsSymbol = createFontSupport(symbolFont);
+      }
+      return supportsSymbol;
+    };
     const xScale = width / source.width;
     const yScale = height / source.height;
     const spacing = Math.min(18, height / (lines.length + 1));
-    // Tr is a text-state parameter: it is retained across BT/ET but scoped by q/Q.
-    page.pushOperators(pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible), endText());
+    const preparedLines = [];
+    let pageHasSupportedRuns = false;
     for (const [index, { text, box }] of lines.entries()) {
       const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
       if (!line) continue;
+      let needsSymbol = false;
+      for (const ch of line) {
+        if (!supportsPrimary(ch.codePointAt(0))) {
+          needsSymbol = true;
+          break;
+        }
+      }
+      const checkSymbol = needsSymbol ? await ensureSymbolSupport() : () => false;
+      const runs = segmentLine(line, supportsPrimary, checkSymbol);
+      let lineHasSupported = false;
+      for (const run of runs) {
+        if (run.type === 'primary' || run.type === 'symbol') {
+          if (hasNonSpaceCharacter(run.text)) lineHasSupported = true;
+          if (run.type === 'symbol') {
+            for (const ch of run.text) {
+              if (!isLayoutSpace(ch)) fallbackChars.add(ch);
+            }
+          }
+        } else {
+          let recordedUnsupported = false;
+          for (const ch of run.text) {
+            if (isLayoutSpace(ch)) continue;
+            unsupportedChars.add(ch);
+            recordedUnsupported = true;
+          }
+          if (recordedUnsupported) unsupportedPages.add(pageIndex + 1);
+        }
+      }
+      if (!lineHasSupported) continue;
+      pageHasSupportedRuns = true;
+      preparedLines.push({ index, box, runs });
+    }
+    if (!pageHasSupportedRuns) continue;
+    page.pushOperators(pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible), endText());
+    for (const { index, box, runs } of preparedLines) {
       const x = imageX + (box ? box.x0 * xScale : width * 0.05);
       const y = imageY + height - (box ? box.y1 * yScale : spacing * (index + 1));
       const boxWidth = box ? (box.x1 - box.x0) * xScale : width * 0.9;
       const boxHeight = box ? (box.y1 - box.y0) * yScale : spacing * 0.8;
-      const lineWidth = font.widthOfTextAtSize(line, 1);
+      let lineWidth = 0;
+      for (const run of runs) {
+        if (run.type === 'primary') lineWidth += font.widthOfTextAtSize(run.text, 1);
+        else if (run.type === 'symbol') lineWidth += symbolFont.widthOfTextAtSize(run.text, 1);
+        else lineWidth += [...run.text].length * 0.6;
+      }
       const size = Math.max(0.1, Math.min(boxHeight, lineWidth > 0 ? boxWidth / lineWidth : boxHeight));
-      page.drawText(line, { x, y, size, font });
+      let cursorX = x;
+      for (const run of runs) {
+        if (run.type === 'primary') {
+          page.drawText(run.text, { x: cursorX, y, size, font });
+          cursorX += font.widthOfTextAtSize(run.text, size);
+        } else if (run.type === 'symbol') {
+          page.drawText(run.text, { x: cursorX, y, size, font: symbolFont });
+          cursorX += symbolFont.widthOfTextAtSize(run.text, size);
+        } else {
+          cursorX += [...run.text].length * size * 0.6;
+        }
+        if ((run.type === 'primary' || run.type === 'symbol') && hasNonSpaceCharacter(run.text)) {
+          hasSearchableText = true;
+        }
+      }
     }
     page.pushOperators(popGraphicsState());
   }
-  return new Blob([await pdf.save()], { type: 'application/pdf' });
+  return {
+    blob: new Blob([await pdf.save()], { type: 'application/pdf' }),
+    textReport: {
+      unsupportedChars: [...unsupportedChars],
+      unsupportedPages: [...unsupportedPages],
+      fallbackChars: [...fallbackChars],
+      hasSearchableText,
+    },
+  };
 }
 
 export function formatTxtExport(pages) {
@@ -253,7 +370,8 @@ export async function exportDocument(doc, format) {
   }
   if (!doc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
   if (format === 'pdf' || format === 'pdf-original') {
-    return { blob: await makePdf(doc, format === 'pdf'), filename: `${basename}.pdf` };
+    const { blob, textReport } = await makePdf(doc, format === 'pdf');
+    return { blob, filename: `${basename}.pdf`, textReport };
   }
   if (format === 'jpg') {
     if (doc.pages.length === 1) return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
