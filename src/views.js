@@ -120,9 +120,22 @@ export function documentView(doc, selected, imageURL) {
     </header>
     <div class="document-layout">
       <section class="page-view" aria-label="선택한 페이지">
-        ${selected ? `<div class="page-preview"><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지"><span class="page-counter">${index + 1} / ${count}</span></div>
+        ${selected ? `<div class="page-preview" tabindex="0" role="group" aria-label="선택한 페이지 확대 보기" aria-describedby="page-zoom-hint" data-page-viewport><img src="${imageURL(selected.image)}" width="${selected.width}" height="${selected.height}" alt="스캔 문서 ${index + 1}페이지" draggable="false"><span class="page-counter">${index + 1} / ${count}</span></div>
+          <p class="sr-only" id="page-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 원래 크기로 돌아가세요.</p>
           <div class="page-toolbar">
             <div>${pageTool('crop', '자르기 · 보정', 'edit')}${pageTool('text', '문자 인식', 'ocr')}${selected.ocr?.text ? '<span class="ocr-chip">텍스트 있음</span>' : ''}</div>
+            <div class="zoom-tools" role="group" aria-label="페이지 확대">
+              <button type="button" class="icon-button" data-action="zoom-out" aria-label="축소" disabled>${icon('zoom-out')}</button>
+              <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>
+              <button type="button" class="icon-button" data-action="zoom-in" aria-label="확대">${icon('zoom-in')}</button>
+              <button type="button" class="button secondary zoom-fit-button" data-action="zoom-fit" disabled>${icon('fit')}화면 맞춤</button>
+            </div>
+            <div class="zoom-tools" role="group" aria-label="확대한 페이지 이동">
+              <button type="button" class="icon-button" data-action="pan-up" aria-label="위로 이동" disabled>${icon('up')}</button>
+              <button type="button" class="icon-button" data-action="pan-down" aria-label="아래로 이동" disabled>${icon('down')}</button>
+              <button type="button" class="icon-button" data-action="pan-left" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>
+              <button type="button" class="icon-button" data-action="pan-right" aria-label="오른쪽으로 이동" disabled>${icon('right')}</button>
+            </div>
             <div><button type="button" class="icon-button" aria-label="페이지를 앞으로 이동" data-action="move-before"${index === 0 ? ' disabled' : ''}>${icon('up')}</button>
               <button type="button" class="icon-button" aria-label="페이지를 뒤로 이동" data-action="move-after"${index === count - 1 ? ' disabled' : ''}>${icon('down')}</button>
               <button type="button" class="icon-button soft-danger" aria-label="페이지 삭제" data-action="delete-page">${icon('trash')}</button></div>
