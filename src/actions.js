@@ -13,11 +13,12 @@ export function applyOcrPatch(item, update) {
   }
   return { ...item, ocr: update };
 }
-function savedTextStatus(positioned, text, readyStatus) {
-  if (!positioned && text.trim()) {
-    return `${readyStatus} 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.`;
+export function savedTextStatus(placement, text, readyStatus) {
+  if (!text.trim() || placement === 'full') return readyStatus;
+  if (placement === 'partial') {
+    return `${readyStatus} 일부 줄은 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.`;
   }
-  return readyStatus;
+  return `${readyStatus} 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.`;
 }
 
 export function openRecognition({ doc, page, save, onSaved }) {
@@ -268,7 +269,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
       textarea.value = text;
       clearConfirm();
       syncPreservedPanel();
-      status.textContent = savedTextStatus(aligned.positioned, next, '텍스트를 저장했어요.');
+      status.textContent = savedTextStatus(aligned.placement, next, '텍스트를 저장했어요.');
     } catch (error) {
       status.textContent = message(error, '텍스트를 저장하지 못했어요.');
     } finally {
@@ -292,7 +293,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
       text = textarea.value.trim();
       clearConfirm();
       syncPreservedPanel();
-      status.textContent = savedTextStatus(aligned.positioned, restored, '보존된 교정 텍스트를 복구했어요.');
+      status.textContent = savedTextStatus(aligned.placement, restored, '보존된 교정 텍스트를 복구했어요.');
     } catch (error) {
       status.textContent = message(error, '보존된 교정 텍스트를 복구하지 못했어요.');
     } finally {

@@ -219,26 +219,37 @@ function matchEditedLines(previous, next) {
   return matches;
 }
 
-function positionedLines(lines) {
-  return lines.some((line) => line.box);
+function searchableLineText(text) {
+  return String(text ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+}
+
+function linePlacement(lines) {
+  let searchable = 0;
+  let placed = 0;
+  for (const line of lines) {
+    if (!searchableLineText(line.text)) continue;
+    searchable += 1;
+    if (line.box) placed += 1;
+  }
+  if (searchable === 0 || placed === 0) return 'none';
+  if (placed === searchable) return 'full';
+  return 'partial';
+}
+
+function alignmentResult(lines) {
+  const placement = linePlacement(lines);
+  return { lines, positioned: placement === 'full', placement };
 }
 
 export function alignEditedLines(previousLines, nextText) {
   const next = splitEditedText(nextText);
-  if (!next.length) return { lines: [], positioned: false };
+  if (!next.length) return { lines: [], positioned: false, placement: 'none' };
   const previous = (Array.isArray(previousLines) ? previousLines : []).map((line) => ({
     text: line?.text ?? '',
     box: lineBox(line),
   }));
   if (!previous.some((line) => line.box)) {
-    return { lines: next.map((text) => ({ text })), positioned: false };
-  }
-  if (previous.length === next.length) {
-    const lines = next.map((text, index) => {
-      const box = previous[index].box;
-      return box ? { text, box } : { text };
-    });
-    return { lines, positioned: positionedLines(lines) };
+    return alignmentResult(next.map((text) => ({ text })));
   }
   const matches = matchEditedLines(previous, next);
   const lines = next.map((text) => ({ text }));
@@ -265,9 +276,9 @@ export function alignEditedLines(previousLines, nextText) {
     }
   }
   if (unchanged + substitutions === 0 || rewritten > unchanged) {
-    return { lines: next.map((text) => ({ text })), positioned: false };
+    return alignmentResult(next.map((text) => ({ text })));
   }
-  return { lines, positioned: positionedLines(lines) };
+  return alignmentResult(lines);
 }
 
 export function pdfSearchLinePlacement({

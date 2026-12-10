@@ -40,6 +40,7 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { alignEditedLines, exportDocument, pdfSearchLinePlacement } = await import('../src/output.js');
+const { savedTextStatus } = await import('../src/actions.js');
 
 const sourceWidth = 48;
 const sourceHeight = 900;
@@ -119,6 +120,7 @@ test('one-line substitution keeps the other boxes, including a bottom line', () 
   ];
   const aligned = alignEditedLines(previous, '첫째 줄\n둘째 줄X\n밑줄 원문');
   assert.equal(aligned.positioned, true);
+  assert.equal(aligned.placement, 'full');
   assert.equal(aligned.lines[0].text, '첫째 줄');
   assert.equal(aligned.lines[1].text, '둘째 줄X');
   assert.equal(aligned.lines[2].text, '밑줄 원문');
@@ -141,11 +143,46 @@ test('an inserted line stays unboxed while unchanged lines keep their boxes', ()
     { text: '위', box: top },
     { text: '아래', box: bottom },
   ], '위\n사이\n아래');
-  assert.equal(aligned.positioned, true);
+  assert.equal(aligned.positioned, false);
+  assert.equal(aligned.placement, 'partial');
   assert.equal(aligned.lines[0].box, top);
   assert.equal(aligned.lines[1].box, undefined);
   assert.equal(aligned.lines[1].text, '사이');
   assert.equal(aligned.lines[2].box, bottom);
+  assert.equal(
+    savedTextStatus(aligned.placement, '위\n사이\n아래', '텍스트를 저장했어요.'),
+    '텍스트를 저장했어요. 일부 줄은 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.',
+  );
+});
+
+test('a blank line between matched lines does not count as an unpositioned search line', () => {
+  const top = { x0: 1, y0: 10, x1: 20, y1: 30 };
+  const bottom = { x0: 1, y0: 840, x1: 20, y1: 880 };
+  const aligned = alignEditedLines([
+    { text: '위', box: top },
+    { text: '아래', box: bottom },
+  ], '위\n\n아래');
+  assert.equal(aligned.positioned, true);
+  assert.equal(aligned.placement, 'full');
+  assert.equal(aligned.lines[0].box, top);
+  assert.equal(aligned.lines[1].text, '');
+  assert.equal(aligned.lines[1].box, undefined);
+  assert.equal(aligned.lines[2].box, bottom);
+  assert.equal(savedTextStatus(aligned.placement, '위\n\n아래', '텍스트를 저장했어요.'), '텍스트를 저장했어요.');
+});
+
+test('the same line count without a match or a one-line substitution drops every box', () => {
+  const aligned = alignEditedLines([
+    { text: 'alpha', box: { x0: 1, y0: 10, x1: 20, y1: 30 } },
+    { text: 'beta', box: { x0: 1, y0: 400, x1: 20, y1: 430 } },
+  ], 'gamma\ndelta');
+  assert.equal(aligned.positioned, false);
+  assert.equal(aligned.placement, 'none');
+  assert.deepEqual(aligned.lines, [{ text: 'gamma' }, { text: 'delta' }]);
+  assert.equal(
+    savedTextStatus(aligned.placement, 'gamma\ndelta', '텍스트를 저장했어요.'),
+    '텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.',
+  );
 });
 
 test('a full rewrite drops boxes but keeps the edited text for export', async () => {
@@ -157,6 +194,7 @@ test('a full rewrite drops boxes but keeps the edited text for export', async ()
   const next = '완전히 새로 쓴 문장\n두번째 새 줄\n세번째 새 줄\n한글추가';
   const aligned = alignEditedLines(previous, next);
   assert.equal(aligned.positioned, false);
+  assert.equal(aligned.placement, 'none');
   assert.deepEqual(aligned.lines.map((line) => line.text), next.split('\n'));
   assert.equal(aligned.lines.some((line) => line.box), false);
 
@@ -191,6 +229,7 @@ test('corrected bottom-line text stays on its box in A4 and original-size PDFs',
   const next = 'TOPLINE\nMIDLINE\nBOTTOMTOKEN 한글';
   const aligned = alignEditedLines(previous, next);
   assert.equal(aligned.positioned, true);
+  assert.equal(aligned.placement, 'full');
   assert.equal(aligned.lines[2].box, bottom);
   assert.equal(aligned.lines[0].box, top);
   assert.equal(aligned.lines[2].text, 'BOTTOMTOKEN 한글');
