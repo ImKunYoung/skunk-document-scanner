@@ -367,7 +367,27 @@ function hasNonSpaceCharacter(text) {
   return false;
 }
 
-async function makePdf(doc, fitA4) {
+const PDF_EXPORT_BYTE_LIMIT = 96 * 1024 * 1024;
+const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
+const PDF_TOO_LARGE = '한 번에 내보내기에는 문서가 너무 커요. 페이지를 나눠 내보내거나 JPG로 저장해 주세요.';
+
+function assertPdfExportSize(pages) {
+  let total = 0;
+  for (const page of pages) {
+    const size = page.image.size;
+    if (size > PDF_PAGE_BYTE_LIMIT || total + size > PDF_EXPORT_BYTE_LIMIT) {
+      throw new Error(PDF_TOO_LARGE);
+    }
+    total += size;
+  }
+}
+
+function yieldToPaint() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function makePdf(doc, fitA4, onProgress) {
+  assertPdfExportSize(doc.pages);
   const {
     PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
     popGraphicsState, pushGraphicsState, setTextRenderingMode,
@@ -382,6 +402,7 @@ async function makePdf(doc, fitA4) {
   const unsupportedPages = new Set();
   const fallbackChars = new Set();
   let hasSearchableText = false;
+  const total = doc.pages.length;
 
   for (const [pageIndex, source] of doc.pages.entries()) {
     const image = await pdf.embedJpg(await source.image.arrayBuffer());
@@ -393,94 +414,98 @@ async function makePdf(doc, fitA4) {
     const imageY = (page.getHeight() - height) / 2;
     page.drawImage(image, { x: imageX, y: imageY, width, height });
     const lines = searchLines(source);
-    if (!lines.length) continue;
-    if (!font) {
-      const [{ default: fontkit }, fontBytes] = await Promise.all([
-        import('@pdf-lib/fontkit'), readAsset(fontUrl, 'PDF 글꼴'),
-      ]);
-      pdf.registerFontkit(fontkit);
-      font = await pdf.embedFont(fontBytes, { subset: true });
-      supportsPrimary = createFontSupport(font);
-    }
-    const ensureSymbolSupport = async () => {
-      if (!symbolFont) {
-        symbolFont = await pdf.embedFont(StandardFonts.Symbol);
-        supportsSymbol = createFontSupport(symbolFont);
+    if (lines.length) {
+      if (!font) {
+        const [{ default: fontkit }, fontBytes] = await Promise.all([
+          import('@pdf-lib/fontkit'), readAsset(fontUrl, 'PDF 글꼴'),
+        ]);
+        pdf.registerFontkit(fontkit);
+        font = await pdf.embedFont(fontBytes, { subset: true });
+        supportsPrimary = createFontSupport(font);
       }
-      return supportsSymbol;
-    };
-    const preparedLines = [];
-    let pageHasSupportedRuns = false;
-    for (const [index, { text, box }] of lines.entries()) {
-      const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
-      if (!line) continue;
-      let needsSymbol = false;
-      for (const ch of line) {
-        if (!supportsPrimary(ch.codePointAt(0))) {
-          needsSymbol = true;
-          break;
+      const ensureSymbolSupport = async () => {
+        if (!symbolFont) {
+          symbolFont = await pdf.embedFont(StandardFonts.Symbol);
+          supportsSymbol = createFontSupport(symbolFont);
         }
-      }
-      const checkSymbol = needsSymbol ? await ensureSymbolSupport() : () => false;
-      const runs = segmentLine(line, supportsPrimary, checkSymbol);
-      let lineHasSupported = false;
-      for (const run of runs) {
-        if (run.type === 'primary' || run.type === 'symbol') {
-          if (hasNonSpaceCharacter(run.text)) lineHasSupported = true;
-          if (run.type === 'symbol') {
+        return supportsSymbol;
+      };
+      const preparedLines = [];
+      let pageHasSupportedRuns = false;
+      for (const [index, { text, box }] of lines.entries()) {
+        const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+        if (!line) continue;
+        let needsSymbol = false;
+        for (const ch of line) {
+          if (!supportsPrimary(ch.codePointAt(0))) {
+            needsSymbol = true;
+            break;
+          }
+        }
+        const checkSymbol = needsSymbol ? await ensureSymbolSupport() : () => false;
+        const runs = segmentLine(line, supportsPrimary, checkSymbol);
+        let lineHasSupported = false;
+        for (const run of runs) {
+          if (run.type === 'primary' || run.type === 'symbol') {
+            if (hasNonSpaceCharacter(run.text)) lineHasSupported = true;
+            if (run.type === 'symbol') {
+              for (const ch of run.text) {
+                if (!isLayoutSpace(ch)) fallbackChars.add(ch);
+              }
+            }
+          } else {
+            let recordedUnsupported = false;
             for (const ch of run.text) {
-              if (!isLayoutSpace(ch)) fallbackChars.add(ch);
+              if (isLayoutSpace(ch)) continue;
+              unsupportedChars.add(ch);
+              recordedUnsupported = true;
+            }
+            if (recordedUnsupported) unsupportedPages.add(pageIndex + 1);
+          }
+        }
+        if (!lineHasSupported) continue;
+        pageHasSupportedRuns = true;
+        preparedLines.push({ index, box, runs });
+      }
+      if (pageHasSupportedRuns) {
+        page.pushOperators(pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible), endText());
+        for (const { index, box, runs } of preparedLines) {
+          const { x, y, boxWidth, boxHeight } = pdfSearchLinePlacement({
+            imageX, imageY, width, height,
+            sourceWidth: source.width,
+            sourceHeight: source.height,
+            index,
+            lineCount: lines.length,
+            box,
+          });
+          let lineWidth = 0;
+          for (const run of runs) {
+            if (run.type === 'primary') lineWidth += font.widthOfTextAtSize(run.text, 1);
+            else if (run.type === 'symbol') lineWidth += symbolFont.widthOfTextAtSize(run.text, 1);
+            else lineWidth += [...run.text].length * 0.6;
+          }
+          const size = Math.max(0.1, Math.min(boxHeight, lineWidth > 0 ? boxWidth / lineWidth : boxHeight));
+          let cursorX = x;
+          for (const run of runs) {
+            if (run.type === 'primary') {
+              page.drawText(run.text, { x: cursorX, y, size, font });
+              cursorX += font.widthOfTextAtSize(run.text, size);
+            } else if (run.type === 'symbol') {
+              page.drawText(run.text, { x: cursorX, y, size, font: symbolFont });
+              cursorX += symbolFont.widthOfTextAtSize(run.text, size);
+            } else {
+              cursorX += [...run.text].length * size * 0.6;
+            }
+            if ((run.type === 'primary' || run.type === 'symbol') && hasNonSpaceCharacter(run.text)) {
+              hasSearchableText = true;
             }
           }
-        } else {
-          let recordedUnsupported = false;
-          for (const ch of run.text) {
-            if (isLayoutSpace(ch)) continue;
-            unsupportedChars.add(ch);
-            recordedUnsupported = true;
-          }
-          if (recordedUnsupported) unsupportedPages.add(pageIndex + 1);
         }
-      }
-      if (!lineHasSupported) continue;
-      pageHasSupportedRuns = true;
-      preparedLines.push({ index, box, runs });
-    }
-    if (!pageHasSupportedRuns) continue;
-    page.pushOperators(pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible), endText());
-    for (const { index, box, runs } of preparedLines) {
-      const { x, y, boxWidth, boxHeight } = pdfSearchLinePlacement({
-        imageX, imageY, width, height,
-        sourceWidth: source.width,
-        sourceHeight: source.height,
-        index,
-        lineCount: lines.length,
-        box,
-      });
-      let lineWidth = 0;
-      for (const run of runs) {
-        if (run.type === 'primary') lineWidth += font.widthOfTextAtSize(run.text, 1);
-        else if (run.type === 'symbol') lineWidth += symbolFont.widthOfTextAtSize(run.text, 1);
-        else lineWidth += [...run.text].length * 0.6;
-      }
-      const size = Math.max(0.1, Math.min(boxHeight, lineWidth > 0 ? boxWidth / lineWidth : boxHeight));
-      let cursorX = x;
-      for (const run of runs) {
-        if (run.type === 'primary') {
-          page.drawText(run.text, { x: cursorX, y, size, font });
-          cursorX += font.widthOfTextAtSize(run.text, size);
-        } else if (run.type === 'symbol') {
-          page.drawText(run.text, { x: cursorX, y, size, font: symbolFont });
-          cursorX += symbolFont.widthOfTextAtSize(run.text, size);
-        } else {
-          cursorX += [...run.text].length * size * 0.6;
-        }
-        if ((run.type === 'primary' || run.type === 'symbol') && hasNonSpaceCharacter(run.text)) {
-          hasSearchableText = true;
-        }
+        page.pushOperators(popGraphicsState());
       }
     }
-    page.pushOperators(popGraphicsState());
+    onProgress?.({ completed: pageIndex + 1, total });
+    if (pageIndex + 1 < total) await yieldToPaint();
   }
   return {
     blob: new Blob([await pdf.save()], { type: 'application/pdf' }),
@@ -505,7 +530,7 @@ export function formatTxtExport(pages) {
   return sections.join('\n\n');
 }
 
-export async function exportDocument(doc, format) {
+export async function exportDocument(doc, format, onProgress) {
   const basename = safeName(doc.title);
   if (format === 'txt') {
     const text = formatTxtExport(doc.pages);
@@ -517,22 +542,39 @@ export async function exportDocument(doc, format) {
   }
   if (!doc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
   if (format === 'pdf' || format === 'pdf-original') {
-    const { blob, textReport } = await makePdf(doc, format === 'pdf');
+    const { blob, textReport } = await makePdf(doc, format === 'pdf', onProgress);
     return { blob, filename: `${basename}.pdf`, textReport };
   }
   if (format === 'jpg') {
-    if (doc.pages.length === 1) return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
-    const { zip } = await import('fflate');
-    const entries = {};
-    const digits = Math.max(3, String(doc.pages.length).length);
-    for (const [index, page] of doc.pages.entries()) {
-      const number = String(index + 1).padStart(digits, '0');
-      entries[`${basename}-${number}.jpg`] = new Uint8Array(await page.image.arrayBuffer());
+    if (doc.pages.length === 1) {
+      onProgress?.({ completed: 1, total: 1 });
+      return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
     }
-    const bytes = await new Promise((resolve, reject) => {
-      zip(entries, { level: 0 }, (error, data) => error ? reject(error) : resolve(data));
+    const { Zip, ZipPassThrough } = await import('fflate');
+    const digits = Math.max(3, String(doc.pages.length).length);
+    const chunks = [];
+    let zipError;
+    const archive = new Zip((error, data) => {
+      if (error) {
+        zipError = error;
+        return;
+      }
+      chunks.push(data);
     });
-    return { blob: new Blob([bytes], { type: 'application/zip' }), filename: `${basename}.zip` };
+    for (const [index, page] of doc.pages.entries()) {
+      let bytes = new Uint8Array(await page.image.arrayBuffer());
+      const number = String(index + 1).padStart(digits, '0');
+      const entry = new ZipPassThrough(`${basename}-${number}.jpg`);
+      archive.add(entry);
+      entry.push(bytes, true);
+      bytes = null;
+      if (zipError) throw zipError;
+      onProgress?.({ completed: index + 1, total: doc.pages.length });
+      if (index + 1 < doc.pages.length) await yieldToPaint();
+    }
+    archive.end();
+    if (zipError) throw zipError;
+    return { blob: new Blob(chunks, { type: 'application/zip' }), filename: `${basename}.zip` };
   }
   throw new Error('지원하지 않는 내보내기 형식입니다.');
 }

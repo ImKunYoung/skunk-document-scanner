@@ -432,7 +432,9 @@ export function openExport(doc) {
     try {
       const { exportDocument } = await import('./output.js');
       if (!dialog.open) return;
-      const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format);
+      const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format, ({ completed, total }) => {
+        if (dialog.open) status.textContent = `이 기기에서 파일을 만드는 중… ${completed}/${total}장`;
+      });
       if (!dialog.open) return;
       url = URL.createObjectURL(blob);
       file = prepareShareFile(blob, filename);

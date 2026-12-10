@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import * as nodeModule from 'node:module';
+import test from 'node:test';
+import { unzipSync } from 'fflate';
+
+const assetResolve = (specifier, context, nextResolve) => {
+  const query = specifier.indexOf('?');
+  if (query === -1) return nextResolve(specifier, context);
+  const resolved = nextResolve(specifier.slice(0, query), context);
+  return {
+    shortCircuit: true,
+    format: 'module',
+    url: `data:text/javascript,${encodeURIComponent(`export default ${JSON.stringify(resolved.url)}`)}`,
+  };
+};
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({ resolve: assetResolve });
+} else {
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const dir = await mkdtemp(join(tmpdir(), 'issue-19-'));
+  const file = join(dir, 'hooks.mjs');
+  await writeFile(file, `export function resolve(specifier, context, nextResolve) {\n  const query = specifier.indexOf('?');\n  if (query === -1) return nextResolve(specifier, context);\n  const resolved = nextResolve(specifier.slice(0, query), context);\n  return { shortCircuit: true, format: 'module', url: 'data:text/javascript,' + encodeURIComponent('export default ' + JSON.stringify(resolved.url)) };\n}\n`);
+  await nodeModule.register(pathToFileURL(file));
+}
+
+const { exportDocument } = await import('../src/output.js');
+
+const JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAGf/9k=';
+const jpeg = Uint8Array.from(Buffer.from(JPEG_BASE64, 'base64'));
+const TOO_LARGE = '한 번에 내보내기에는 문서가 너무 커요. 페이지를 나눠 내보내거나 JPG로 저장해 주세요.';
+
+function jpegBlob() {
+  return new Blob([jpeg], { type: 'image/jpeg' });
+}
+
+function page(image) {
+  return { image, width: 1, height: 1 };
+}
+
+test('multi-page jpg keeps one arrayBuffer in flight and reports progress before the zip resolves', async () => {
+  let inflight = 0;
+  let maxInflight = 0;
+  const releases = [];
+  const pages = [0, 1, 2].map((index) => page({
+    size: jpeg.byteLength,
+    arrayBuffer() {
+      inflight += 1;
+      maxInflight = Math.max(maxInflight, inflight);
+      return new Promise((resolve) => {
+        releases.push(() => {
+          inflight -= 1;
+          const copy = jpeg.slice();
+          copy[copy.length - 1] = index;
+          resolve(copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength));
+        });
+      });
+    },
+  }));
+  const progress = [];
+  let resolved = false;
+  const pending = exportDocument({ title: '노트', pages }, 'jpg', (event) => {
+    assert.equal(resolved, false);
+    assert.equal(inflight, 0);
+    progress.push(event);
+  }).then((value) => {
+    resolved = true;
+    return value;
+  });
+  let released = 0;
+  const started = Date.now();
+  while (released < pages.length) {
+    assert.ok(releases.length <= 1, 'zip path started more than one page read');
+    if (releases.length === 1) {
+      assert.equal(inflight, 1);
+      releases.shift()();
+      released += 1;
+    } else if (Date.now() - started > 2000) {
+      throw new Error('jpg export did not request the next page');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const exported = await pending;
+  assert.equal(maxInflight, 1);
+  assert.deepEqual(progress, [
+    { completed: 1, total: 3 },
+    { completed: 2, total: 3 },
+    { completed: 3, total: 3 },
+  ]);
+  assert.equal(exported.filename, '노트.zip');
+  const entries = unzipSync(new Uint8Array(await exported.blob.arrayBuffer()));
+  assert.deepEqual(Object.keys(entries), ['노트-001.jpg', '노트-002.jpg', '노트-003.jpg']);
+  for (let index = 0; index < 3; index += 1) {
+    const expected = jpeg.slice();
+    expected[expected.length - 1] = index;
+    assert.deepEqual(entries[`노트-00${index + 1}.jpg`], expected);
+  }
+});
+
+test('single-page jpg returns the original blob and keeps the filename', async () => {
+  const image = jpegBlob();
+  const progress = [];
+  const exported = await exportDocument({ title: '한장', pages: [page(image)] }, 'jpg', (event) => {
+    progress.push(event);
+  });
+  assert.equal(exported.blob, image);
+  assert.equal(exported.filename, '한장.jpg');
+  assert.deepEqual(progress, [{ completed: 1, total: 1 }]);
+});
+
+test('oversized pdf pages reject before any byte read', async () => {
+  let reads = 0;
+  const unread = (size) => ({
+    size,
+    arrayBuffer() {
+      reads += 1;
+      throw new Error('should not read');
+    },
+  });
+  const pageLimit = 40 * 1024 * 1024;
+  const cases = [
+    [page(unread(pageLimit + 1))],
+    [page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024)), page(unread(33 * 1024 * 1024))],
+  ];
+  for (const pages of cases) {
+    for (const format of ['pdf', 'pdf-original']) {
+      await assert.rejects(
+        () => exportDocument({ title: '큰문서', pages }, format),
+        (error) => error instanceof Error && error.message === TOO_LARGE,
+      );
+    }
+  }
+  assert.equal(reads, 0);
+});
+
+test('two small jpeg pages export a pdf and report progress without fetching a font', async () => {
+  const previous = globalThis.fetch;
+  const fetches = [];
+  globalThis.fetch = async (input, init) => {
+    fetches.push(String(input));
+    return previous(input, init);
+  };
+  try {
+    const progress = [];
+    let resolved = false;
+    const exported = await exportDocument({
+      title: '두장',
+      pages: [page(jpegBlob()), page(jpegBlob())],
+    }, 'pdf', (event) => {
+      assert.equal(resolved, false);
+      progress.push(event);
+    }).then((value) => {
+      resolved = true;
+      return value;
+    });
+    assert.deepEqual(progress, [
+      { completed: 1, total: 2 },
+      { completed: 2, total: 2 },
+    ]);
+    assert.equal(exported.filename, '두장.pdf');
+    const bytes = new Uint8Array(await exported.blob.arrayBuffer());
+    assert.equal(Buffer.from(bytes.subarray(0, 5)).toString('utf8'), '%PDF-');
+    assert.equal(fetches.length, 0);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
