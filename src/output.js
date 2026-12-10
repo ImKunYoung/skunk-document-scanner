@@ -255,7 +255,6 @@ export function alignEditedLines(previousLines, nextText) {
   const lines = next.map((text) => ({ text }));
   const anchors = [[-1, -1], ...matches, [previous.length, next.length]];
   let unchanged = 0;
-  let substitutions = 0;
   let rewritten = 0;
   for (let anchor = 0; anchor < anchors.length - 1; anchor++) {
     const [startPrev, startNext] = anchors[anchor];
@@ -265,7 +264,6 @@ export function alignEditedLines(previousLines, nextText) {
     if (prevGap === 1 && nextGap === 1) {
       const box = previous[startPrev + 1].box;
       if (box) lines[startNext + 1].box = box;
-      substitutions += 1;
     } else if (prevGap > 0 && nextGap > 0) {
       rewritten += nextGap;
     }
@@ -275,7 +273,7 @@ export function alignEditedLines(previousLines, nextText) {
       unchanged += 1;
     }
   }
-  if (unchanged + substitutions === 0 || rewritten > unchanged) {
+  if (unchanged === 0 || rewritten > unchanged) {
     return alignmentResult(next.map((text) => ({ text })));
   }
   return alignmentResult(lines);

@@ -224,6 +224,19 @@ test('the same line count without a match or a one-line substitution drops every
   );
 });
 
+test('rewriting a single-line page into a different sentence drops its box and warns', () => {
+  const aligned = alignEditedLines([
+    { text: '기존 문장', box: { x0: 1, y0: 400, x1: 20, y1: 430 } },
+  ], '완전히 다른 문장');
+  assert.equal(aligned.positioned, false);
+  assert.equal(aligned.placement, 'none');
+  assert.deepEqual(aligned.lines, [{ text: '완전히 다른 문장' }]);
+  assert.equal(
+    savedTextStatus(aligned.placement, '완전히 다른 문장', '텍스트를 저장했어요.'),
+    '텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.',
+  );
+});
+
 test('a full rewrite drops boxes but keeps the edited text for export', async () => {
   const previous = [
     { text: 'alpha', box: { x0: 1, y0: 10, x1: 20, y1: 30 } },
