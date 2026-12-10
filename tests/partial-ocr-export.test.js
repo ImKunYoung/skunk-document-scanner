@@ -209,7 +209,7 @@ test('partial OCR export dialog and PDF/TXT outputs stay consistent across empty
     const ocrDialog = page.locator('dialog[open]');
     await ocrDialog.getByLabel('현재 페이지 텍스트').fill('두 번째 페이지 본문');
     await ocrDialog.getByRole('button', { name: '텍스트 저장' }).click();
-    await ocrDialog.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await ocrDialog.getByText('텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.', { exact: true }).waitFor();
     await ocrDialog.getByRole('button', { name: '닫기' }).click();
     await ocrDialog.waitFor({ state: 'hidden' });
 

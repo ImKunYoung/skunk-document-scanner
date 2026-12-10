@@ -14,6 +14,20 @@ export function applyOcrPatch(item, update) {
   return { ...item, ocr: update };
 }
 
+export function preservedEditedOcr(ocr, reason, savedAt = Date.now()) {
+  const preserved = { text: ocr?.text ?? '', reason, savedAt };
+  if (Array.isArray(ocr?.lines) && ocr.lines.length > 0) preserved.lines = ocr.lines;
+  return preserved;
+}
+
+export function savedTextStatus(placement, text, readyStatus) {
+  if (!text.trim() || placement === 'full') return readyStatus;
+  if (placement === 'partial') {
+    return `${readyStatus} 일부 줄은 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.`;
+  }
+  return `${readyStatus} 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.`;
+}
+
 export function openRecognition({ doc, page, save, onSaved }) {
   let updated = false;
   const pagesById = new Map(doc.pages.map((item) => [item.id, item]));
@@ -169,7 +183,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
           replacedEditedCount += 1;
           updates.set(prev.id, {
             ocr: { ...result, edited: false },
-            preservedOcr: { text: prev.ocr.text, reason: 'recognize', savedAt: Date.now() },
+            preservedOcr: preservedEditedOcr(prev.ocr, 'recognize'),
           });
         } else {
           updates.set(prev.id, { ocr: { ...result, edited: false } });
@@ -255,12 +269,14 @@ export function openRecognition({ doc, page, save, onSaved }) {
     const next = textarea.value.trim();
     sync(true);
     try {
-      await applySave(new Map([[page.id, { ocr: { text: next, lines: [], edited: true } }]]));
+      const { alignEditedLines } = await import('./output.js');
+      const aligned = alignEditedLines(livePage.ocr?.lines, next);
+      await applySave(new Map([[page.id, { ocr: { text: next, lines: aligned.lines, edited: true } }]]));
       text = next;
       textarea.value = text;
       clearConfirm();
       syncPreservedPanel();
-      status.textContent = '텍스트를 저장했어요.';
+      status.textContent = savedTextStatus(aligned.placement, next, '텍스트를 저장했어요.');
     } catch (error) {
       status.textContent = message(error, '텍스트를 저장하지 못했어요.');
     } finally {
@@ -273,15 +289,18 @@ export function openRecognition({ doc, page, save, onSaved }) {
     sync(true);
     try {
       const current = livePage.ocr;
+      const restored = preserved.text ?? '';
+      const { alignEditedLines } = await import('./output.js');
+      const aligned = alignEditedLines(preserved.lines, restored);
       await applySave(new Map([[page.id, {
-        ocr: { text: preserved.text, lines: [], edited: true },
-        preservedOcr: isEditedOcr(current) ? { text: current.text, reason: 'restore', savedAt: Date.now() } : null,
+        ocr: { text: restored, lines: aligned.lines, edited: true },
+        preservedOcr: isEditedOcr(current) ? preservedEditedOcr(current, 'restore') : null,
       }]]));
       textarea.value = preserved.text;
       text = textarea.value.trim();
       clearConfirm();
       syncPreservedPanel();
-      status.textContent = '보존된 교정 텍스트를 복구했어요.';
+      status.textContent = savedTextStatus(aligned.placement, restored, '보존된 교정 텍스트를 복구했어요.');
     } catch (error) {
       status.textContent = message(error, '보존된 교정 텍스트를 복구하지 못했어요.');
     } finally {
