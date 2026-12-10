@@ -193,31 +193,49 @@ function splitEditedText(nextText) {
 function matchEditedLines(previous, next) {
   const rows = previous.length;
   const cols = next.length;
+  const previousKeys = previous.map((line) => editedLineKey(line.text));
+  const nextKeys = next.map(editedLineKey);
   const scores = Array.from({ length: rows + 1 }, () => new Uint16Array(cols + 1));
   for (let i = rows - 1; i >= 0; i--) {
-    const key = editedLineKey(previous[i].text);
+    const key = previousKeys[i];
     for (let j = cols - 1; j >= 0; j--) {
-      if (key && key === editedLineKey(next[j])) scores[i][j] = scores[i + 1][j + 1] + 1;
+      if (key && key === nextKeys[j]) scores[i][j] = scores[i + 1][j + 1] + 1;
       else scores[i][j] = Math.max(scores[i + 1][j], scores[i][j + 1]);
     }
   }
-  const matches = [];
-  let i = 0;
-  let j = 0;
-  while (i < rows && j < cols) {
-    const key = editedLineKey(previous[i].text);
-    if (key && key === editedLineKey(next[j])) {
-      matches.push([i, j]);
-      i += 1;
-      j += 1;
-    } else if (scores[i + 1][j] >= scores[i][j + 1]) {
-      i += 1;
-    } else {
-      j += 1;
+  const maxMatches = scores[0][0];
+  if (!maxMatches) return [];
+  const candidates = Array.from({ length: maxMatches + 1 }, () => null);
+  const candidateCounts = new Uint8Array(maxMatches + 1);
+  let before = new Uint16Array(cols + 1);
+  let after = new Uint16Array(cols + 1);
+  for (let i = 0; i < rows; i++) {
+    const key = previousKeys[i];
+    for (let j = 0; j < cols; j++) {
+      if (key && key === nextKeys[j]) {
+        after[j + 1] = before[j] + 1;
+        const rank = before[j] + 1;
+        if (rank + scores[i + 1][j + 1] === maxMatches) {
+          if (candidateCounts[rank] === 0) {
+            candidates[rank] = [i, j];
+            candidateCounts[rank] = 1;
+          } else {
+            candidateCounts[rank] = 2;
+          }
+        }
+      } else {
+        after[j + 1] = Math.max(before[j + 1], after[j]);
+      }
     }
+    [before, after] = [after, before];
+  }
+  const matches = [];
+  for (let rank = 1; rank <= maxMatches; rank++) {
+    if (candidateCounts[rank] === 1) matches.push(candidates[rank]);
   }
   return matches;
 }
+
 
 function searchableLineText(text) {
   return String(text ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
@@ -262,8 +280,12 @@ export function alignEditedLines(previousLines, nextText) {
     const prevGap = endPrev - startPrev - 1;
     const nextGap = endNext - startNext - 1;
     if (prevGap === 1 && nextGap === 1) {
-      const box = previous[startPrev + 1].box;
-      if (box) lines[startNext + 1].box = box;
+      const previousIndex = startPrev + 1;
+      const nextIndex = startNext + 1;
+      if (editedLineKey(previous[previousIndex].text) !== editedLineKey(next[nextIndex])) {
+        const box = previous[previousIndex].box;
+        if (box) lines[nextIndex].box = box;
+      }
     } else if (prevGap > 0 && nextGap > 0) {
       rewritten += nextGap;
     }

@@ -224,6 +224,37 @@ test('the same line count without a match or a one-line substitution drops every
   );
 });
 
+test('ambiguous duplicate lines do not inherit an arbitrary previous box', () => {
+  const first = { x0: 1, y0: 10, x1: 20, y1: 30 };
+  const second = { x0: 1, y0: 400, x1: 20, y1: 430 };
+  const aligned = alignEditedLines([
+    { text: 'TOTAL', box: first },
+    { text: 'TOTAL', box: second },
+  ], 'TOTAL');
+  assert.equal(aligned.positioned, false);
+  assert.equal(aligned.placement, 'none');
+  assert.deepEqual(aligned.lines, [{ text: 'TOTAL' }]);
+  assert.equal(
+    savedTextStatus(aligned.placement, 'TOTAL', '텍스트를 저장했어요.'),
+    '텍스트를 저장했어요. 줄 위치를 맞추지 못해 PDF 검색 위치가 사진의 줄과 다를 수 있어요.',
+  );
+});
+
+test('unique surrounding lines disambiguate a repeated OCR line', () => {
+  const firstTotal = { x0: 1, y0: 200, x1: 20, y1: 230 };
+  const secondTotal = { x0: 1, y0: 500, x1: 20, y1: 530 };
+  const aligned = alignEditedLines([
+    { text: 'HEADER', box: { x0: 1, y0: 10, x1: 20, y1: 30 } },
+    { text: 'TOTAL', box: firstTotal },
+    { text: 'MIDDLE', box: { x0: 1, y0: 350, x1: 20, y1: 380 } },
+    { text: 'TOTAL', box: secondTotal },
+    { text: 'FOOTER', box: { x0: 1, y0: 840, x1: 20, y1: 870 } },
+  ], 'HEADER\nTOTAL\nMIDDLE\nFOOTER');
+  assert.equal(aligned.placement, 'full');
+  assert.equal(aligned.lines[1].box, firstTotal);
+  assert.notEqual(aligned.lines[1].box, secondTotal);
+});
+
 test('rewriting a single-line page into a different sentence drops its box and warns', () => {
   const aligned = alignEditedLines([
     { text: '기존 문장', box: { x0: 1, y0: 400, x1: 20, y1: 430 } },
