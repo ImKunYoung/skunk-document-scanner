@@ -6,8 +6,12 @@ const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 
 const fraction = (value) => Math.max(0, Math.min(1, value));
 const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 
-export async function openEditor({ source, side, sides, save, onSaved }) {
+export async function openEditor({ source, side, sides, isCurrent, save, onSaved }) {
   const pixels = await decodeImage(source.blob);
+  if (!isCurrent()) {
+    pixels.close?.();
+    return;
+  }
   const settings = structuredClone(source.settings);
   settings.erasures ??= [];
   const initial = JSON.stringify(settings);
