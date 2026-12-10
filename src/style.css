@@ -24,7 +24,7 @@
 body { margin: 0; min-width: 280px; }
 button, input, select, textarea { font: inherit; }
 button, select { cursor: pointer; }
-button:disabled, select:disabled { cursor: not-allowed; opacity: .53; }
+button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity: .53; }
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 :focus-visible { outline: 2px solid #2b7958; outline-offset: 3px; }
 p, h1, h2, h3 { margin: 0; }

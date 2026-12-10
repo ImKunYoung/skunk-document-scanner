@@ -133,6 +133,8 @@ test('eraser supports keyboard positioning, apply, undo, and save without pointe
   assert.match(await status.textContent(), /가림 지우기 모드를 켰습니다/);
 
   const target = dialog.locator('[data-erase-target]');
+  assert.equal(await target.getAttribute('aria-description'), '가로 50%, 세로 50%');
+  assert.equal(await target.getAttribute('aria-valuetext'), null);
   await target.focus();
   for (let i = 0; i < 5; i++) {
     await page.keyboard.press('Shift+ArrowLeft');
@@ -141,6 +143,7 @@ test('eraser supports keyboard positioning, apply, undo, and save without pointe
 
   assert.equal(await dialog.getByLabel('가로 위치 (%)').inputValue(), '30');
   assert.equal(await dialog.getByLabel('세로 위치 (%)').inputValue(), '30');
+  assert.equal(await target.getAttribute('aria-description'), '가로 30%, 세로 30%');
   assert.match(await status.textContent(), /가로 30%, 세로 30%/);
 
   await waitForPreviewRender(page, () => page.keyboard.press('Enter'));
@@ -231,6 +234,85 @@ test('crop corners support drag-free tap selection and directional nudging while
   const saved = await countCanvasColors(page, '.page-view img');
   assert.ok(saved.red > 300);
   assert.equal(saved.blue, 0);
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('eraser apply stays disabled until the current preview is visible and both coordinates are valid', { timeout: 45_000 }, async (t) => {
+  const { page, errors, externalRequests } = await startBuiltApp(t);
+  const fixture = await createMarkerFixture(page);
+
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const importDialog = page.getByRole('dialog');
+  await importDialog.locator('input[type=file]').setInputFiles(fixture);
+  await importDialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await importDialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('색상').selectOption('color');
+  await dialog.getByRole('button', { name: '전체 사진' }).click();
+
+  const apply = dialog.getByRole('button', { name: '선택 위치 지우기' });
+  const xInput = dialog.getByLabel('가로 위치 (%)');
+  const yInput = dialog.getByLabel('세로 위치 (%)');
+  const status = dialog.locator('[data-editor-status]');
+  const target = dialog.locator('[data-erase-target]');
+
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '가림 지우기' }).click());
+  assert.equal(await apply.isDisabled(), false);
+  assert.equal(await xInput.isDisabled(), false);
+  assert.equal(await yInput.isDisabled(), false);
+
+  const before = await countCanvasColors(page, '.result-stage canvas');
+  await xInput.fill('');
+  assert.equal(await xInput.inputValue(), '');
+  assert.equal(await apply.isDisabled(), true);
+  assert.equal(await target.getAttribute('aria-description'), '가로 비어 있음, 세로 50%');
+  await target.focus();
+  await page.keyboard.press('Enter');
+  assert.match(await status.textContent(), /0에서 100 사이/);
+  const afterRejected = await countCanvasColors(page, '.result-stage canvas');
+  assert.equal(afterRejected.red, before.red);
+
+  await xInput.fill('150');
+  assert.equal(await xInput.inputValue(), '150');
+  assert.equal(await apply.isDisabled(), true);
+  assert.match(await target.getAttribute('aria-description'), /150%는 사용할 수 없음/);
+
+  await xInput.fill('30');
+  await yInput.fill('30');
+  assert.equal(await apply.isDisabled(), false);
+  assert.equal(await target.getAttribute('aria-description'), '가로 30%, 세로 30%');
+
+  await dialog.getByRole('button', { name: '테두리', exact: true }).click();
+  assert.equal(await dialog.locator('.result-stage').isHidden(), true);
+  assert.equal(await page.locator('.result-sheet canvas').count(), 1);
+  assert.equal(await apply.isDisabled(), true);
+  assert.equal(await xInput.isDisabled(), true);
+  assert.equal(await yInput.isDisabled(), true);
+
+  await dialog.getByRole('button', { name: '오른쪽 아래', exact: true }).click();
+  await dialog.getByRole('button', { name: '오른쪽 아래 모서리' }).focus();
+  for (let i = 0; i < 25; i += 1) {
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.keyboard.press('Shift+ArrowUp');
+  }
+  await dialog.getByRole('button', { name: '미리보기', exact: true }).click();
+  await page.waitForFunction(() => (document.querySelector('.inline-message')?.textContent ?? '').includes('모서리'));
+  assert.equal(await apply.isDisabled(), true);
+  assert.equal(await xInput.isDisabled(), true);
+  assert.equal(await page.locator('.result-sheet canvas').count(), 0);
+  assert.deepEqual(errors, []);
+
+  await dialog.getByRole('button', { name: '전체 사진' }).click();
+  await waitForPreviewRender(page, () => dialog.getByRole('button', { name: '미리보기', exact: true }).click());
+  await xInput.fill('30');
+  await yInput.fill('30');
+  assert.equal(await apply.isDisabled(), false);
+  assert.equal(await xInput.isDisabled(), false);
 
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
