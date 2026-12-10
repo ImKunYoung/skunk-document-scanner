@@ -16,6 +16,9 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   let activeSide = side;
   let tab = 'crop';
   let erase = false;
+  let selectedCorner = 0;
+  let eraserPos = { x: 0.5, y: 0.5 };
+  let previewReady = false;
   let frame;
   let changed = false;
   let working = false;
@@ -34,11 +37,12 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         </div>
         <div class="crop-stage"><div class="source-sheet">
           <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon/></svg>
-          ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" data-corner="${index}"></button>`).join('')}
+          ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
         </div></div>
-        <div class="result-stage" aria-label="보정 결과" hidden></div>
-        <p class="editor-hint" data-crop-hint>모서리를 끌어서 종이의 테두리에 맞춰 주세요.</p>
+        <div class="result-stage" aria-label="보정 결과" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
+        <p class="editor-hint" data-crop-hint>모서리를 끌거나, 모서리를 선택해 방향키·이동 버튼으로 테두리에 맞춰 주세요.</p>
         <p class="editor-hint" data-result-hint hidden>저장 전 스캔 결과를 확인하세요.</p>
+        <p class="sr-only" data-editor-status aria-live="polite" aria-atomic="true"></p>
       </div>
       <div class="edit-controls">
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
@@ -46,6 +50,17 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
         <div class="edit-pair">
           <button type="button" class="button secondary" data-detect>${icon('scan')}자동 테두리</button>
           <button type="button" class="button quiet" data-full>전체 사진</button>
+        </div>
+        <div class="crop-controls" data-crop-controls>
+          <div class="corner-picker" role="group" aria-label="조절할 모서리 선택">
+            ${cornerNames.map((name, index) => `<button type="button" class="button quiet" data-select-corner="${index}" aria-pressed="${index === 0}">${name}</button>`).join('')}
+          </div>
+          <div class="nudge-pad" role="group" aria-label="선택한 모서리 위치 이동">
+            <button type="button" class="button quiet nudge-up" data-nudge="0,-1" aria-label="선택한 모서리 위로 이동">위</button>
+            <button type="button" class="button quiet nudge-left" data-nudge="-1,0" aria-label="선택한 모서리 왼쪽으로 이동">왼쪽</button>
+            <button type="button" class="button quiet nudge-right" data-nudge="1,0" aria-label="선택한 모서리 오른쪽으로 이동">오른쪽</button>
+            <button type="button" class="button quiet nudge-down" data-nudge="0,1" aria-label="선택한 모서리 아래로 이동">아래</button>
+          </div>
         </div>
         ${book ? `<div class="book-controls">
           ${sides.length > 1 ? `<label class="field">미리 볼 페이지<select data-side><option value="0"${side === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${side === 1 ? ' selected' : ''}>오른쪽</option></select></label>` : ''}
@@ -57,6 +72,11 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
           <button type="button" class="button secondary" data-erase aria-pressed="false">${icon('erase')}가림 지우기</button>
           <div data-erase-tools hidden>
             <label class="field">지우개 크기 <input data-radius type="range" min="2" max="15" value="6"></label>
+            <div class="erase-coords">
+              <label class="field">가로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-x disabled></label>
+              <label class="field">세로 위치 (%) <input type="number" min="0" max="100" step="1" value="50" data-erase-y disabled></label>
+            </div>
+            <button type="button" class="button secondary" data-apply-erase disabled>선택 위치 지우기</button>
             <button type="button" class="button quiet" data-undo>이 페이지에서 한 번 되돌리기</button>
           </div>
           <small>지정한 영역을 주변 종이 색으로 채웁니다. 가려진 글자는 복구되지 않습니다.</small>
@@ -73,8 +93,16 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   sourceSheet.prepend(imageCanvas(pixels, 900));
   const polygon = sourceSheet.querySelector('polygon');
   const handles = [...sourceSheet.querySelectorAll('[data-corner]')];
+  const cornerButtons = [...dialog.querySelectorAll('[data-select-corner]')];
+  const cropControls = dialog.querySelector('[data-crop-controls]');
   const controls = dialog.querySelector('.edit-controls');
   const result = dialog.querySelector('.result-stage');
+  const resultSheet = dialog.querySelector('.result-sheet');
+  const eraseTarget = dialog.querySelector('[data-erase-target]');
+  const eraseXInput = dialog.querySelector('[data-erase-x]');
+  const eraseYInput = dialog.querySelector('[data-erase-y]');
+  const applyEraseButton = dialog.querySelector('[data-apply-erase]');
+  const editorStatus = dialog.querySelector('[data-editor-status]');
   const crop = dialog.querySelector('.crop-stage');
   const warning = dialog.querySelector('.inline-message');
   const discardConfirm = dialog.querySelector('[data-discard-confirm]');
@@ -120,12 +148,115 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     }
   }
 
+  function announce(text) {
+    editorStatus.textContent = text;
+  }
+
+  function selectCorner(index, announceSelection = true) {
+    selectedCorner = index;
+    handles.forEach((handle, i) => {
+      handle.setAttribute('aria-pressed', String(i === index));
+      handle.classList.toggle('selected', i === index);
+    });
+    cornerButtons.forEach((button, i) => {
+      button.setAttribute('aria-pressed', String(i === index));
+    });
+    if (announceSelection) {
+      const { x, y } = settings.corners[index];
+      announce(`${cornerNames[index]} 모서리 선택됨, 가로 ${Math.round(x * 100)}%, 세로 ${Math.round(y * 100)}%`);
+    }
+  }
+
+  function moveCorner(index, dx, dy, step) {
+    upgradeLegacyErasures();
+    selectCorner(index, false);
+    const { x, y } = settings.corners[index];
+    settings.corners[index] = { x: fraction(x + dx * step), y: fraction(y + dy * step) };
+    autoSplit = undefined;
+    refresh();
+    const next = settings.corners[index];
+    announce(`${cornerNames[index]} 모서리 위치 가로 ${Math.round(next.x * 100)}%, 세로 ${Math.round(next.y * 100)}%`);
+  }
+
+  function resultTabOpen() {
+    return tab === 'result' && !result.hidden;
+  }
+
+  function erasePercent(input) {
+    if (input.value.trim() === '' || !Number.isFinite(input.valueAsNumber)) return null;
+    const percent = input.valueAsNumber;
+    if (percent < 0 || percent > 100) return null;
+    return percent;
+  }
+
+  function eraseCoordsValid() {
+    return erasePercent(eraseXInput) != null && erasePercent(eraseYInput) != null;
+  }
+
+  function coordLabel(input) {
+    const percent = erasePercent(input);
+    if (percent != null) return `${percent}%`;
+    if (input.value.trim() === '') return '비어 있음';
+    return `${input.value.trim()}%는 사용할 수 없음`;
+  }
+
+  function previewIsCurrent() {
+    return previewReady && resultTabOpen() && Boolean(resultSheet.querySelector('canvas'));
+  }
+
+  function syncEraserTarget(announcePos = false) {
+    const editable = erase && previewIsCurrent() && !working;
+    eraseTarget.hidden = !editable;
+    eraseTarget.style.left = `${eraserPos.x * 100}%`;
+    eraseTarget.style.top = `${eraserPos.y * 100}%`;
+    eraseTarget.setAttribute('aria-description', `가로 ${coordLabel(eraseXInput)}, 세로 ${coordLabel(eraseYInput)}`);
+    eraseXInput.disabled = !editable;
+    eraseYInput.disabled = !editable;
+    applyEraseButton.disabled = !editable || !eraseCoordsValid();
+    if (announcePos) announce(`지울 위치 가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}%`);
+  }
+
+  function setEraserPos(x, y, announcePos = false) {
+    eraserPos = { x: fraction(x), y: fraction(y) };
+    if (document.activeElement !== eraseXInput) eraseXInput.value = String(Math.round(eraserPos.x * 100));
+    if (document.activeElement !== eraseYInput) eraseYInput.value = String(Math.round(eraserPos.y * 100));
+    syncEraserTarget(announcePos);
+  }
+
+  function failEdit(error) {
+    previewReady = false;
+    const failure = message(error, '모서리를 서로 교차하지 않게 맞춰 주세요.');
+    if (confirmingDiscard) warningBeforeDiscard = failure;
+    else warning.textContent = failure;
+    resultSheet.querySelector('canvas')?.remove();
+    saveButton.disabled = true;
+    syncEraserTarget(false);
+  }
+
+  function applyErasure(x, y) {
+    if (!erase || working || !previewIsCurrent() || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    try {
+      setEraserPos(x, y, false);
+      const spot = {
+        x: eraserPos.x,
+        y: eraserPos.y,
+        radius: radius.valueAsNumber / 100,
+      };
+      settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot));
+      refresh();
+      announce(`가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}% 위치를 지웠습니다.`);
+    } catch (error) {
+      failEdit(error);
+    }
+  }
+
   function drawOutline() {
     polygon.setAttribute('points', settings.corners.map(({ x, y }) => `${x * 1000},${y * 1000}`).join(' '));
     settings.corners.forEach(({ x, y }, index) => {
       handles[index].style.left = `${x * 100}%`;
       handles[index].style.top = `${y * 100}%`;
     });
+    selectCorner(selectedCorner, false);
   }
 
   function refresh() {
@@ -133,23 +264,26 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     cancelAnimationFrame(frame);
     drawOutline();
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
+    const wasShowingCurrent = previewIsCurrent();
+    previewReady = false;
+    if (!wasShowingCurrent) syncEraserTarget(false);
     frame = requestAnimationFrame(() => {
       if (working) return;
       try {
         if (splitInput) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
           const previews = renderEditedPages(650);
-          result.replaceChildren(previews[activeSide]);
+          const oldCanvas = resultSheet.querySelector('canvas');
+          if (oldCanvas) oldCanvas.replaceWith(previews[activeSide]);
+          else resultSheet.prepend(previews[activeSide]);
+          previewReady = true;
         }
         if (confirmingDiscard) warningBeforeDiscard = '';
         else warning.textContent = '';
         saveButton.disabled = false;
+        syncEraserTarget(false);
       } catch (error) {
-        const failure = message(error, '모서리를 서로 교차하지 않게 맞춰 주세요.');
-        if (confirmingDiscard) warningBeforeDiscard = failure;
-        else warning.textContent = failure;
-        result.replaceChildren();
-        saveButton.disabled = true;
+        failEdit(error);
       }
     });
   }
@@ -157,6 +291,7 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   function showTab(next) {
     tab = next;
     crop.hidden = next !== 'crop';
+    cropControls.hidden = next !== 'crop';
     result.hidden = next !== 'result';
     dialog.querySelector('[data-crop-hint]').hidden = crop.hidden;
     dialog.querySelector('[data-result-hint]').hidden = result.hidden;
@@ -175,41 +310,53 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
       if (working || event.button !== 0) return;
+      selectCorner(index, true);
       handle.setPointerCapture(event.pointerId);
     });
     handle.addEventListener('pointermove', (event) => {
       if (!working && handle.hasPointerCapture(event.pointerId)) setPoint(event, index);
     });
+    handle.addEventListener('click', () => {
+      if (!working) selectCorner(index, true);
+    });
     handle.addEventListener('keydown', (event) => {
       const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
       if (!direction || working) return;
       event.preventDefault();
-      upgradeLegacyErasures();
-      const { x, y } = settings.corners[index];
-      const step = event.shiftKey ? 0.04 : 0.01;
-      settings.corners[index] = { x: fraction(x + direction[0] * step), y: fraction(y + direction[1] * step) };
-      autoSplit = undefined;
-      refresh();
+      moveCorner(index, direction[0], direction[1], event.shiftKey ? 0.04 : 0.01);
     });
   });
 
+  eraseTarget.addEventListener('keydown', (event) => {
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!direction || working || !erase) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 0.04 : 0.01;
+    setEraserPos(eraserPos.x + direction[0] * step, eraserPos.y + direction[1] * step, true);
+  });
+
   result.addEventListener('click', (event) => {
-    if (!erase || working || !(event.target instanceof HTMLCanvasElement)) return;
+    if (!erase || working || !previewIsCurrent() || !(event.target instanceof HTMLCanvasElement)) return;
     const bounds = event.target.getBoundingClientRect();
-    const spot = {
-      x: fraction((event.clientX - bounds.left) / bounds.width),
-      y: fraction((event.clientY - bounds.top) / bounds.height),
-      radius: radius.valueAsNumber / 100,
-    };
-    settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot));
-    refresh();
+    applyErasure((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
   });
 
   dialog.addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button || working) return;
     if (button.dataset.tab) showTab(button.dataset.tab);
-    else if (button.hasAttribute('data-rotate')) {
+    else if (button.dataset.selectCorner != null) selectCorner(Number(button.dataset.selectCorner), true);
+    else if (button.dataset.nudge) {
+      const [dx, dy] = button.dataset.nudge.split(',').map(Number);
+      moveCorner(selectedCorner, dx, dy, 0.02);
+    } else if (button === eraseTarget || button.hasAttribute('data-apply-erase')) {
+      if (!previewIsCurrent()) return;
+      if (!eraseCoordsValid()) {
+        announce('지울 위치의 가로와 세로를 0에서 100 사이로 입력해 주세요.');
+        return;
+      }
+      applyErasure(eraseXInput.valueAsNumber / 100, eraseYInput.valueAsNumber / 100);
+    } else if (button.hasAttribute('data-rotate')) {
       upgradeLegacyErasures();
       settings.turns = (settings.turns + 1) % 4;
       showTab('result');
@@ -244,12 +391,21 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
       button.setAttribute('aria-pressed', String(erase));
       dialog.querySelector('[data-erase-tools]').hidden = !erase;
       result.classList.toggle('erasing', erase);
-      dialog.querySelector('[data-result-hint]').textContent = erase ? '미리보기에서 지울 곳을 누르세요.' : '저장 전 스캔 결과를 확인하세요.';
-      if (erase) showTab('result');
-      else if (confirmingDiscard) setDiscardPrompt(false);
+      dialog.querySelector('[data-result-hint]').textContent = erase ? '미리보기에서 지울 곳을 누르거나, 지울 위치·선택 위치 지우기 버튼을 사용하세요.' : '저장 전 스캔 결과를 확인하세요.';
+      if (erase) {
+        showTab('result');
+        announce('가림 지우기 모드를 켰습니다. 방향키나 위치 입력으로 지울 곳을 정한 뒤 선택 위치 지우기를 누르세요.');
+      } else {
+        syncEraserTarget(false);
+        if (confirmingDiscard) setDiscardPrompt(false);
+        announce('가림 지우기 모드를 껐습니다.');
+      }
     } else if (button === undo) {
       const index = settings.erasures.findLastIndex((item) => item.side === activeSide);
-      if (index !== -1) settings.erasures.splice(index, 1);
+      if (index !== -1) {
+        settings.erasures.splice(index, 1);
+        announce('마지막 가림 지우기를 되돌렸습니다.');
+      }
       showTab('result');
     }
   });
@@ -263,6 +419,18 @@ export async function openEditor({ source, side, sides, save, onSaved }) {
     else return;
     showTab('result');
   });
+  for (const input of [eraseXInput, eraseYInput]) {
+    input.addEventListener('input', () => {
+      const x = erasePercent(eraseXInput);
+      const y = erasePercent(eraseYInput);
+      if (x == null || y == null) {
+        syncEraserTarget(false);
+        return;
+      }
+      eraserPos = { x: fraction(x / 100), y: fraction(y / 100) };
+      syncEraserTarget(true);
+    });
+  }
   splitInput?.addEventListener('input', () => {
     upgradeLegacyErasures();
     settings.split = splitInput.valueAsNumber / 100;
