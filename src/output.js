@@ -210,6 +210,17 @@ function segmentLine(line, supportsPrimary, supportsSymbol) {
   return runs;
 }
 
+function isLayoutSpace(ch) {
+  return /^\s$/u.test(ch);
+}
+
+function hasNonSpaceCharacter(text) {
+  for (const ch of text) {
+    if (!isLayoutSpace(ch)) return true;
+  }
+  return false;
+}
+
 async function makePdf(doc, fitA4) {
   const {
     PDFDocument, PageSizes, StandardFonts, TextRenderingMode, beginText, endText,
@@ -271,16 +282,21 @@ async function makePdf(doc, fitA4) {
       const runs = segmentLine(line, supportsPrimary, checkSymbol);
       let lineHasSupported = false;
       for (const run of runs) {
-        if (run.type === 'primary') {
-          lineHasSupported = true;
-          hasSearchableText = true;
-        } else if (run.type === 'symbol') {
-          lineHasSupported = true;
-          hasSearchableText = true;
-          for (const ch of run.text) fallbackChars.add(ch);
+        if (run.type === 'primary' || run.type === 'symbol') {
+          if (hasNonSpaceCharacter(run.text)) lineHasSupported = true;
+          if (run.type === 'symbol') {
+            for (const ch of run.text) {
+              if (!isLayoutSpace(ch)) fallbackChars.add(ch);
+            }
+          }
         } else {
-          for (const ch of run.text) unsupportedChars.add(ch);
-          unsupportedPages.add(pageIndex + 1);
+          let recordedUnsupported = false;
+          for (const ch of run.text) {
+            if (isLayoutSpace(ch)) continue;
+            unsupportedChars.add(ch);
+            recordedUnsupported = true;
+          }
+          if (recordedUnsupported) unsupportedPages.add(pageIndex + 1);
         }
       }
       if (!lineHasSupported) continue;
@@ -311,6 +327,9 @@ async function makePdf(doc, fitA4) {
           cursorX += symbolFont.widthOfTextAtSize(run.text, size);
         } else {
           cursorX += [...run.text].length * size * 0.6;
+        }
+        if ((run.type === 'primary' || run.type === 'symbol') && hasNonSpaceCharacter(run.text)) {
+          hasSearchableText = true;
         }
       }
     }

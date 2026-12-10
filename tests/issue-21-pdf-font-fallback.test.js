@@ -63,7 +63,7 @@ async function downloadExport(page, dialog, matcher) {
   return await readFile(await download.path());
 }
 
-test('PDF export preserves Korean, English, and Symbol fallback while warning on distinct unsupported characters and preserving TXT', async () => {
+test('PDF export preserves Korean, English, and Symbol fallback, warns on unsupported characters, and does not treat spaces between them as searchable text', async () => {
   const browser = await chromium.launch({ headless: true });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0, strictPort: false } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -111,6 +111,34 @@ test('PDF export preserves Korean, English, and Symbol fallback while warning on
 
     const txtBytes = await downloadExport(page, exportDialog, /텍스트 파일/);
     assert.equal(txtBytes.toString('utf8'), mixedText);
+
+    await exportDialog.getByRole('button', { name: '닫기' }).click();
+    await exportDialog.waitFor({ state: 'hidden' });
+
+    const unsupportedOnly = '漢 あ';
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const unsupportedOcr = page.locator('dialog[open]');
+    await unsupportedOcr.getByLabel('현재 페이지 텍스트').fill(unsupportedOnly);
+    await unsupportedOcr.getByRole('button', { name: '텍스트 저장' }).click();
+    await unsupportedOcr.getByText('텍스트를 저장했어요.', { exact: true }).waitFor();
+    await unsupportedOcr.getByRole('button', { name: '닫기' }).click();
+    await unsupportedOcr.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: '내보내기' }).click();
+    const unsupportedDialog = page.locator('dialog[open]');
+    const spaceOnlyPdf = await downloadExport(page, unsupportedDialog, /PDF 문서 · A4 맞춤/);
+    const spaceOnlyStatus = await unsupportedDialog.locator('.inline-message').textContent();
+    assert.match(spaceOnlyStatus, /「漢」/);
+    assert.match(spaceOnlyStatus, /「あ」/);
+    assert.doesNotMatch(spaceOnlyStatus, /「\s」/);
+    assert.match(spaceOnlyStatus, /PDF 검색 레이어에 넣을 수 있는 지원 문자가 없어요/);
+    assert.doesNotMatch(spaceOnlyStatus, /지원되는 한글·영문·기본 기호만 PDF에서 검색할 수 있어요/);
+    const spaceExtracted = await extractText(await getDocumentProxy(new Uint8Array(spaceOnlyPdf)), { mergePages: false });
+    const spacePageText = spaceExtracted.text[0] ?? '';
+    assert.equal(spacePageText.replace(/\s/g, ''), '');
+    assert.ok(!spacePageText.includes('\u0000'), 'space between unsupported characters must not become a searchable PDF run');
+    const spaceTxt = await downloadExport(page, unsupportedDialog, /텍스트 파일/);
+    assert.equal(spaceTxt.toString('utf8'), unsupportedOnly);
 
     await context.close();
   } finally {
