@@ -110,6 +110,46 @@ test('single-page jpg returns the original blob and keeps the filename', async (
   assert.deepEqual(progress, [{ completed: 1, total: 1 }]);
 });
 
+test('multi-page jpg snapshots each chunk as a blob part instead of retaining the page buffer', async () => {
+  const retained = [];
+  const pages = [0, 1].map((index) => page({
+    size: jpeg.byteLength,
+    arrayBuffer: async () => {
+      const copy = jpeg.slice();
+      copy[copy.length - 1] = index;
+      retained.push(copy);
+      return copy.buffer;
+    },
+  }));
+  const exported = await exportDocument({ title: '스냅샷', pages }, 'jpg', ({ completed }) => {
+    retained[completed - 1][retained[completed - 1].length - 1] = 99;
+  });
+  for (const copy of retained) assert.equal(copy[copy.length - 1], 99);
+  const entries = unzipSync(new Uint8Array(await exported.blob.arrayBuffer()));
+  assert.deepEqual(Object.keys(entries), ['스냅샷-001.jpg', '스냅샷-002.jpg']);
+  for (let index = 0; index < 2; index += 1) {
+    const expected = jpeg.slice();
+    expected[expected.length - 1] = index;
+    assert.deepEqual(entries[`스냅샷-00${index + 1}.jpg`], expected);
+  }
+});
+
+test('jpg blobs larger than one chunk are zipped from slices without changing content', async () => {
+  const chunkBytes = 1024 * 1024;
+  const payloads = [0, 1].map((pageIndex) => {
+    const bytes = new Uint8Array(chunkBytes * 2 + 123 + pageIndex);
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = pageIndex + (i % 251);
+    return bytes;
+  });
+  const pages = payloads.map((bytes) => page(new Blob([bytes], { type: 'image/jpeg' })));
+  const exported = await exportDocument({ title: '큰장', pages }, 'jpg');
+  const entries = unzipSync(new Uint8Array(await exported.blob.arrayBuffer()));
+  assert.deepEqual(Object.keys(entries), ['큰장-001.jpg', '큰장-002.jpg']);
+  for (let index = 0; index < payloads.length; index += 1) {
+    assert.deepEqual(entries[`큰장-00${index + 1}.jpg`], payloads[index]);
+  }
+});
+
 test('oversized pdf pages reject before any byte read', async () => {
   let reads = 0;
   const unread = (size) => ({
@@ -133,6 +173,23 @@ test('oversized pdf pages reject before any byte read', async () => {
     }
   }
   assert.equal(reads, 0);
+});
+
+test('pdf pages exactly at the 40MiB page and 96MiB total limits are allowed', async () => {
+  const fakeSized = (size) => ({
+    size,
+    arrayBuffer: async () => jpeg.slice().buffer,
+  });
+  const mib = 1024 * 1024;
+  const single = await exportDocument({ title: '경계', pages: [page(fakeSized(40 * mib))] }, 'pdf');
+  assert.equal(Buffer.from(new Uint8Array(await single.blob.arrayBuffer()).subarray(0, 5)).toString('utf8'), '%PDF-');
+  const progress = [];
+  const total = await exportDocument({
+    title: '경계합계',
+    pages: [page(fakeSized(40 * mib)), page(fakeSized(40 * mib)), page(fakeSized(16 * mib))],
+  }, 'pdf-original', (event) => progress.push(event));
+  assert.equal(Buffer.from(new Uint8Array(await total.blob.arrayBuffer()).subarray(0, 5)).toString('utf8'), '%PDF-');
+  assert.deepEqual(progress.at(-1), { completed: 3, total: 3 });
 });
 
 test('two small jpeg pages export a pdf and report progress without fetching a font', async () => {

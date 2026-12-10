@@ -369,6 +369,7 @@ function hasNonSpaceCharacter(text) {
 
 const PDF_EXPORT_BYTE_LIMIT = 96 * 1024 * 1024;
 const PDF_PAGE_BYTE_LIMIT = 40 * 1024 * 1024;
+const JPG_ENTRY_CHUNK_BYTES = 1024 * 1024;
 const PDF_TOO_LARGE = '한 번에 내보내기에는 문서가 너무 커요. 페이지를 나눠 내보내거나 JPG로 저장해 주세요.';
 
 function assertPdfExportSize(pages) {
@@ -554,20 +555,32 @@ export async function exportDocument(doc, format, onProgress) {
     const digits = Math.max(3, String(doc.pages.length).length);
     const chunks = [];
     let zipError;
+    // fflate hands the same Uint8Array reference to this callback, so wrapping
+    // each chunk in a Blob snapshots it and lets the page buffer be released.
     const archive = new Zip((error, data) => {
       if (error) {
         zipError = error;
         return;
       }
-      chunks.push(data);
+      if (data) chunks.push(new Blob([data]));
     });
     for (const [index, page] of doc.pages.entries()) {
-      let bytes = new Uint8Array(await page.image.arrayBuffer());
       const number = String(index + 1).padStart(digits, '0');
       const entry = new ZipPassThrough(`${basename}-${number}.jpg`);
       archive.add(entry);
-      entry.push(bytes, true);
-      bytes = null;
+      if (typeof page.image.slice === 'function' && Number.isFinite(page.image.size)) {
+        if (page.image.size === 0) {
+          entry.push(new Uint8Array(0), true);
+        } else {
+          for (let offset = 0; offset < page.image.size; offset += JPG_ENTRY_CHUNK_BYTES) {
+            const end = Math.min(page.image.size, offset + JPG_ENTRY_CHUNK_BYTES);
+            entry.push(new Uint8Array(await page.image.slice(offset, end).arrayBuffer()), end >= page.image.size);
+            if (zipError) throw zipError;
+          }
+        }
+      } else {
+        entry.push(new Uint8Array(await page.image.arrayBuffer()), true);
+      }
       if (zipError) throw zipError;
       onProgress?.({ completed: index + 1, total: doc.pages.length });
       if (index + 1 < doc.pages.length) await yieldToPaint();

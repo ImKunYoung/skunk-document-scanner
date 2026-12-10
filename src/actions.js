@@ -413,6 +413,7 @@ export function openExport(doc) {
         <button type="button" class="format-row" data-format="txt" ${summary.recognized ? '' : 'disabled'}><span class="format-icon txt">TXT</span><span><strong>텍스트 파일</strong><small>${summary.txt}</small></span>${icon('chevron')}</button>
       </div>
       <p class="inline-message" role="status"></p>
+      <p class="export-progress" aria-live="off"></p>
       <div class="export-ready" hidden><p class="filename"></p><div class="actions-row"><a class="button primary" download>${icon('download')}파일 저장</a>
         <button type="button" class="button secondary" data-share hidden>${icon('share')}공유</button></div></div>
     </div>`, () => { if (url) URL.revokeObjectURL(url); });
@@ -420,6 +421,7 @@ export function openExport(doc) {
   const anchor = ready.querySelector('a');
   const share = ready.querySelector('[data-share]');
   const status = dialog.querySelector('.inline-message');
+  const progress = dialog.querySelector('.export-progress');
   const formats = [...dialog.querySelectorAll('[data-format]:not(:disabled)')];
   for (const button of formats) button.addEventListener('click', async () => {
     const finishFocus = handoffDialogFocus(dialog, button);
@@ -429,11 +431,12 @@ export function openExport(doc) {
     setBusy(dialog, true);
     formats.forEach((item) => { item.disabled = true; });
     status.textContent = '이 기기에서 파일을 만드는 중…';
+    progress.textContent = '';
     try {
       const { exportDocument } = await import('./output.js');
       if (!dialog.open) return;
       const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format, ({ completed, total }) => {
-        if (dialog.open) status.textContent = `이 기기에서 파일을 만드는 중… ${completed}/${total}장`;
+        if (dialog.open) progress.textContent = `${completed}/${total}장`;
       });
       if (!dialog.open) return;
       url = URL.createObjectURL(blob);
@@ -456,6 +459,7 @@ export function openExport(doc) {
       console.error('Scan export failed:', error);
       status.textContent = message(error, '파일을 만들지 못했어요.');
     } finally {
+      progress.textContent = '';
       formats.forEach((item) => { item.disabled = false; });
       setBusy(dialog, false);
       finishFocus?.(focusTarget);
