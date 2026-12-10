@@ -40,7 +40,7 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { alignEditedLines, exportDocument, pdfSearchLinePlacement } = await import('../src/output.js');
-const { savedTextStatus } = await import('../src/actions.js');
+const { preservedEditedOcr, savedTextStatus } = await import('../src/actions.js');
 
 const sourceWidth = 48;
 const sourceHeight = 900;
@@ -169,6 +169,45 @@ test('a blank line between matched lines does not count as an unpositioned searc
   assert.equal(aligned.lines[1].box, undefined);
   assert.equal(aligned.lines[2].box, bottom);
   assert.equal(savedTextStatus(aligned.placement, '위\n\n아래', '텍스트를 저장했어요.'), '텍스트를 저장했어요.');
+});
+
+test('a same-image preservation snapshot keeps line boxes for a later restore', () => {
+  const previous = [
+    { text: 'alpha', box: { x0: 1, y0: 10, x1: 20, y1: 30 } },
+    { text: 'beta', box: { x0: 1, y0: 400, x1: 20, y1: 430 } },
+  ];
+  const edited = alignEditedLines(previous, 'alpha\nbeta fixed');
+  assert.equal(edited.placement, 'full');
+  const preserved = preservedEditedOcr(
+    { text: 'alpha\nbeta fixed', lines: edited.lines, edited: true },
+    'recognize',
+    10,
+  );
+  assert.deepEqual(preserved, {
+    text: 'alpha\nbeta fixed',
+    reason: 'recognize',
+    savedAt: 10,
+    lines: edited.lines,
+  });
+
+  const restored = alignEditedLines(preserved.lines, preserved.text);
+  assert.equal(restored.placement, 'full');
+  assert.equal(restored.lines[0].box, edited.lines[0].box);
+  assert.equal(restored.lines[1].box, edited.lines[1].box);
+  assert.equal(
+    savedTextStatus(restored.placement, preserved.text, '보존된 교정 텍스트를 복구했어요.'),
+    '보존된 교정 텍스트를 복구했어요.',
+  );
+
+  const swapped = preservedEditedOcr({
+    text: 'gamma',
+    lines: [{ text: 'gamma', box: { x0: 2, y0: 3, x1: 4, y1: 5 } }],
+    edited: true,
+  }, 'restore', 11);
+  assert.equal(swapped.reason, 'restore');
+  assert.equal(swapped.lines[0].box.x0, 2);
+  assert.equal(preservedEditedOcr({ text: 'plain', edited: true }, 'recognize', 12).lines, undefined);
+  assert.equal(preservedEditedOcr({ text: '', lines: [], edited: true }, 'recognize', 13).lines, undefined);
 });
 
 test('the same line count without a match or a one-line substitution drops every box', () => {

@@ -13,6 +13,13 @@ export function applyOcrPatch(item, update) {
   }
   return { ...item, ocr: update };
 }
+
+export function preservedEditedOcr(ocr, reason, savedAt = Date.now()) {
+  const preserved = { text: ocr?.text ?? '', reason, savedAt };
+  if (Array.isArray(ocr?.lines) && ocr.lines.length > 0) preserved.lines = ocr.lines;
+  return preserved;
+}
+
 export function savedTextStatus(placement, text, readyStatus) {
   if (!text.trim() || placement === 'full') return readyStatus;
   if (placement === 'partial') {
@@ -176,7 +183,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
           replacedEditedCount += 1;
           updates.set(prev.id, {
             ocr: { ...result, edited: false },
-            preservedOcr: { text: prev.ocr.text, reason: 'recognize', savedAt: Date.now() },
+            preservedOcr: preservedEditedOcr(prev.ocr, 'recognize'),
           });
         } else {
           updates.set(prev.id, { ocr: { ...result, edited: false } });
@@ -287,7 +294,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
       const aligned = alignEditedLines(preserved.lines, restored);
       await applySave(new Map([[page.id, {
         ocr: { text: restored, lines: aligned.lines, edited: true },
-        preservedOcr: isEditedOcr(current) ? { text: current.text, reason: 'restore', savedAt: Date.now() } : null,
+        preservedOcr: isEditedOcr(current) ? preservedEditedOcr(current, 'restore') : null,
       }]]));
       textarea.value = preserved.text;
       text = textarea.value.trim();
