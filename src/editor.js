@@ -1,4 +1,4 @@
-import { decodeImage, detectDocument, detectGutter, erasureToSource, fullCorners, imageCanvas, renderPages } from './vision.js';
+import { decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
@@ -70,6 +70,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
           ${sides.length > 1 ? `<label class="field">미리 볼 페이지<select data-side><option value="0"${side === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${side === 1 ? ' selected' : ''}>오른쪽</option></select></label>` : ''}
           <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" step="any" value="${(settings.split ?? 0.5) * 100}"></label>
           <button type="button" class="button quiet" data-auto-split>자동으로 나누기</button>
+          <button type="button" class="button quiet" data-spread-rotate>펼친 면 회전</button>
           <label class="switch"><input type="checkbox" data-straighten ${settings.straighten ? 'checked' : ''}>책 곡면 펴기</label>
         </div>` : ''}
         <div class="erase-controls">
@@ -117,7 +118,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
 
-  const automaticSplit = () => autoSplit ??= detectGutter(pixels, settings.corners);
+  const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
   const effectiveSettings = () => (book && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
   const renderEditedPages = (maxSide) => renderPages(pixels, effectiveSettings(), maxSide);
   let legacyChecked = false;
@@ -364,6 +365,13 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
       upgradeLegacyErasures();
       settings.turns = (settings.turns + 1) % 4;
       showTab('result');
+    } else if (button.hasAttribute('data-spread-rotate')) {
+      upgradeLegacyErasures();
+      settings.spreadTurns = ((settings.spreadTurns ?? 0) + 1) % 4;
+      settings.split = null;
+      autoSplit = undefined;
+      showTab('result');
+      announce(settings.spreadTurns % 2 ? '가로 책등을 세운 뒤 나눕니다' : '원래 방향으로 나눕니다');
     } else if (button.hasAttribute('data-detect')) {
       const outline = detectDocument(pixels, settings.mode);
       if (outline) {
