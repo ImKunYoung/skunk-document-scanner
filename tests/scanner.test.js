@@ -204,6 +204,59 @@ test('insecure HTTP camera fallback saves photos and keeps multi-file import', {
   assert.equal(await page.locator('.page-row').count(), 3);
 });
 
+test('insecure HTTP import warns before a drop and ignores files until accepted', { timeout: 45_000 }, async (t) => {
+  const { browser, origin } = await startApp(t, false, 'scanner.test');
+  const page = await browser.newPage();
+  await page.goto(origin);
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  const photo = await readFile(new URL('../public/scan-512.png', import.meta.url));
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const dialog = page.getByRole('dialog', { name: '사진 가져오기' });
+  const trust = page.getByRole('dialog', { name: '배포 확인' });
+  await trust.getByRole('button', { name: '계속 선택' }).waitFor();
+  assert.match(await trust.locator('.action-body p').textContent(), /배포 신뢰/);
+  assert.equal(await dialog.locator('[data-done]').textContent(), '닫기');
+
+  await trust.getByRole('button', { name: '닫기' }).click();
+  await trust.waitFor({ state: 'detached' });
+
+  async function dropPhoto() {
+    return page.evaluate((bytes) => {
+      const el = document.querySelector('.drop-zone');
+      const raw = Uint8Array.from(atob(bytes), (char) => char.charCodeAt(0));
+      const file = new File([raw], 'dropped.png', { type: 'image/png' });
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(file);
+      const dragOver = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer });
+      el.dispatchEvent(dragOver);
+      const dropEvent = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer });
+      el.dispatchEvent(dropEvent);
+      return {
+        over: el.classList.contains('over'),
+        done: document.querySelector('[data-done]')?.textContent ?? '',
+        status: document.querySelector('.scan-status')?.textContent ?? '',
+        busy: document.querySelector('dialog.scanner-dialog')?.getAttribute('aria-busy'),
+      };
+    }, photo.toString('base64'));
+  }
+
+  const rejected = await dropPhoto();
+  assert.equal(rejected.over, false);
+  assert.equal(rejected.done, '닫기');
+  assert.equal(rejected.busy, null);
+  assert.equal(rejected.status, '펼친 책을 가져올 때는 책 모드를 선택하세요.');
+  await trust.getByRole('button', { name: '계속 선택' }).waitFor();
+  assert.equal(await dialog.locator('[data-done]').textContent(), '닫기');
+
+  await trust.getByRole('button', { name: '계속 선택' }).click();
+  await trust.waitFor({ state: 'detached' });
+  await dropPhoto();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).waitFor();
+  await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.locator('.page-row').first().waitFor();
+  assert.equal(await page.locator('.page-row').count(), 1);
+});
+
 test('generic image imports and cross-tab document conflicts', { timeout: 30_000 }, async (t) => {
   const { browser, origin } = await startApp(t);
   const context = await browser.newContext();

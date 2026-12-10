@@ -295,16 +295,22 @@ export function openScanner({ importOnly, append, onFinish }) {
   });
   const trust = deploymentTrust(globalThis.isSecureContext);
   let trustSeen = !trust.warnBeforePick;
-  function acknowledgeTrust(next) {
+  let trustNotice;
+  function acknowledgeTrust(next = () => {}) {
     if (trustSeen) {
       next();
       return;
     }
-    const notice = openDialog('action-dialog', `${dialogHeader('배포 확인', '선택한 사진을 열기 전에 확인하세요.')}
+    if (trustNotice?.open) return;
+    const notice = openDialog('action-dialog', `${dialogHeader('배포 확인', '사진을 고르기 전에 확인하세요.')}
       <div class="action-body">
         <p>${escape(trust.message)}</p>
         <button type="button" class="button primary" data-trust>계속 선택</button>
       </div>`);
+    trustNotice = notice;
+    notice.addEventListener('close', () => {
+      if (trustNotice === notice) trustNotice = null;
+    });
     notice.querySelector('[data-trust]').addEventListener('click', () => {
       trustSeen = true;
       notice.close();
@@ -326,13 +332,22 @@ export function openScanner({ importOnly, append, onFinish }) {
   drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   drop?.addEventListener('dragover', (event) => {
     event.preventDefault();
+    if (!trustSeen) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      acknowledgeTrust();
+      return;
+    }
     if (!busy) drop.classList.add('over');
   });
   drop?.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop?.addEventListener('drop', (event) => {
     event.preventDefault();
     drop.classList.remove('over');
-    const picked = [...event.dataTransfer.files];
-    acknowledgeTrust(() => void bring(picked));
+    if (!trustSeen) {
+      acknowledgeTrust();
+      return;
+    }
+    if (!busy) void bring(event.dataTransfer.files);
   });
+  if (importOnly && trust.warnBeforePick) acknowledgeTrust();
 }
