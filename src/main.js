@@ -25,6 +25,8 @@ let query = '';
 let sort = 'newest';
 let reordering = false;
 let pendingEditor;
+let historyPop = false;
+let explicitClose = false;
 let privateLabel = '이 기기에 저장';
 let toastTimer;
 
@@ -123,6 +125,16 @@ function scan(doc, importOnly) {
   let target = doc;
   let newest;
   const added = [];
+  const noteExplicit = (event) => {
+    const scanner = document.querySelector('dialog.scanner-dialog[open]');
+    if (!scanner) return;
+    const explicit = event.type === 'keydown'
+      ? event.key === 'Escape'
+      : scanner.contains(event.target) && Boolean(event.target.closest('[data-done], [data-close]'));
+    if (explicit) explicitClose = true;
+  };
+  document.addEventListener('click', noteExplicit, true);
+  document.addEventListener('keydown', noteExplicit, true);
   openScanner({ importOnly, async append(blob, { mode, pixels, corners }) {
     const raw = pixels ?? await decodeImage(blob);
     try {
@@ -143,10 +155,15 @@ function scan(doc, importOnly) {
       if (!pixels) raw.close?.();
     }
   }, onFinish(count) {
+    document.removeEventListener('click', noteExplicit, true);
+    document.removeEventListener('keydown', noteExplicit, true);
+    const closedExplicitly = explicitClose;
+    explicitClose = false;
     if (count) {
       const next = { ...target, pages: [...(doc?.pages ?? []), ...added] };
       if (activeDoc?.id === next.id) activeDoc = next;
-      go(next, newest);
+      if (!historyPop && closedExplicitly) go(next, newest);
+      else if (!historyPop && !routeId()) render();
       toast(`${count}장을 보관함에 저장했어요.`);
     }
   } });
@@ -305,13 +322,19 @@ app.addEventListener('change', (event) => {
 });
 window.addEventListener('popstate', async () => {
   if (!summaries) return;
+  explicitClose = false;
   const dialog = document.querySelector('dialog[open]');
-  if (dialog && !requestDialogClose(dialog)) {
-    setRoute(activeDoc?.id);
-    return;
+  historyPop = true;
+  try {
+    if (dialog && !requestDialogClose(dialog)) {
+      setRoute(activeDoc?.id);
+      return;
+    }
+    try { await openDocument(routeId(), true); }
+    catch (error) { toast(message(error, '문서를 열 수 없어요. 다시 시도해 주세요.')); }
+  } finally {
+    historyPop = false;
   }
-  try { await openDocument(routeId(), true); }
-  catch (error) { toast(message(error, '문서를 열 수 없어요. 다시 시도해 주세요.')); }
 });
 
 function showBlocked() {
