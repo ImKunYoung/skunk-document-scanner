@@ -55,6 +55,80 @@ function png(width, height) {
   return bytes;
 }
 
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function pngCrc(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const bytes = new Uint8Array(12 + data.length);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i += 1) bytes[4 + i] = type.charCodeAt(i);
+  bytes.set(data, 8);
+  view.setUint32(8 + data.length, pngCrc(bytes.subarray(4, 8 + data.length)));
+  return bytes;
+}
+
+function ihdrChunk(width, height) {
+  const data = new Uint8Array(13);
+  const view = new DataView(data.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  data[8] = 8;
+  data[9] = 2;
+  return pngChunk('IHDR', data);
+}
+
+function pngSignature() {
+  return Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+}
+
+function tiffWithOrientation(orientation) {
+  return Uint8Array.from([
+    0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x01, 0x00,
+    0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00,
+    orientation, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+}
+
+function joinBytes(parts) {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function pngWithOrientation(width, height, orientation) {
+  return joinBytes([
+    pngSignature(),
+    ihdrChunk(width, height),
+    pngChunk('eXIf', tiffWithOrientation(orientation)),
+    pngChunk('IDAT', Uint8Array.from([0])),
+    pngChunk('IEND', new Uint8Array(0)),
+  ]);
+}
+
+function pngWithTruncatedChunk(width, height) {
+  return joinBytes([
+    pngSignature(),
+    ihdrChunk(width, height),
+    Uint8Array.from([0x00, 0x01, 0x86, 0xa0, 0x69, 0x54, 0x58, 0x74]),
+  ]);
+}
+
 function webp(width, height) {
   const bytes = new Uint8Array(30);
   bytes.set([
@@ -145,6 +219,45 @@ test('JPEG SOF dimensions and EXIF orientation', () => {
 
 test('PNG IHDR dimensions', () => {
   assert.deepEqual(readImageHeader(png(640, 480)), { width: 640, height: 480, orientation: 1 });
+});
+
+test('PNG eXIf axis-swapping orientations are read but not trusted for resize', () => {
+  for (const orientation of [5, 6, 7, 8]) {
+    const info = readImageHeader(pngWithOrientation(8000, 6000, orientation));
+    assert.deepEqual(info, { width: 8000, height: 6000, orientation, orientationTrusted: false });
+    assert.deepEqual(decodePlan(info), { mode: 'full' });
+  }
+  assert.equal(decodePlan(readImageHeader(pngWithOrientation(20000, 20000, 6))).mode, 'refuse');
+});
+
+test('PNG eXIf non-swapping orientations keep the resize plan', () => {
+  for (const orientation of [1, 2, 3, 4]) {
+    const info = readImageHeader(pngWithOrientation(8000, 6000, orientation));
+    assert.deepEqual(info, { width: 8000, height: 6000, orientation });
+    const plan = decodePlan(info);
+    assert.equal(plan.mode, 'resize');
+    assert.ok(Math.max(plan.width, plan.height) <= MAX_SIDE);
+    assert.ok(plan.width * plan.height <= MAX_PIXELS);
+  }
+});
+
+test('PNG with a chunk truncated in the header slice is not trusted for resize', () => {
+  const info = readImageHeader(pngWithTruncatedChunk(8000, 6000));
+  assert.deepEqual(info, { width: 8000, height: 6000, orientation: 1, orientationTrusted: false });
+  assert.deepEqual(decodePlan(info), { mode: 'full' });
+});
+
+test('decodeImage does not resize a PNG with axis-swapping eXIf orientation', async () => {
+  const blob = fakeBlob(pngWithOrientation(8000, 6000, 6));
+  const bitmap = fakeBitmap(6000, 8000);
+  const calls = [];
+  const result = await withCreateImageBitmap(async (...args) => {
+    calls.push(args);
+    return bitmap;
+  }, () => decodeImage(blob));
+  assert.equal(result, bitmap);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0][1], { imageOrientation: 'from-image' });
 });
 
 test('8000x6000 plans a resize inside the source budget', () => {

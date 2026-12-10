@@ -55,12 +55,8 @@ function u32(bytes, offset, little) {
   return value >>> 0;
 }
 
-function exifOrientation(bytes, start, length) {
-  if (length < 14) return 0;
-  if (bytes[start] !== 0x45 || bytes[start + 1] !== 0x78 || bytes[start + 2] !== 0x69 || bytes[start + 3] !== 0x66 ||
-    bytes[start + 4] !== 0 || bytes[start + 5] !== 0) return 0;
-  const tiff = start + 6;
-  const end = start + length;
+function tiffOrientation(bytes, tiff, end) {
+  if (end - tiff < 8) return 0;
   const little = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
   const big = bytes[tiff] === 0x4d && bytes[tiff + 1] === 0x4d;
   if ((!little && !big) || tiff + 8 > end || u16(bytes, tiff + 2, little) !== 0x2a) return 0;
@@ -80,6 +76,13 @@ function exifOrientation(bytes, start, length) {
     pos += 12;
   }
   return 0;
+}
+
+function exifOrientation(bytes, start, length) {
+  if (length < 14) return 0;
+  if (bytes[start] !== 0x45 || bytes[start + 1] !== 0x78 || bytes[start + 2] !== 0x69 || bytes[start + 3] !== 0x66 ||
+    bytes[start + 4] !== 0 || bytes[start + 5] !== 0) return 0;
+  return tiffOrientation(bytes, start + 6, start + length);
 }
 
 function readJpegHeader(bytes) {
@@ -117,13 +120,45 @@ function readJpegHeader(bytes) {
   return found ? { width, height, orientation } : null;
 }
 
+function chunkTypeIs(bytes, offset, type) {
+  return bytes[offset] === type.charCodeAt(0) && bytes[offset + 1] === type.charCodeAt(1) &&
+    bytes[offset + 2] === type.charCodeAt(2) && bytes[offset + 3] === type.charCodeAt(3);
+}
+
 function readPngHeader(bytes) {
   if (bytes.length < 24) return null;
   if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return null;
   const width = u32(bytes, 16, false);
   const height = u32(bytes, 20, false);
   if (!width || !height) return null;
-  return { width, height, orientation: 1 };
+  let orientation = 1;
+  let orientationTrusted = true;
+  let sawExif = false;
+  let headerTruncated = false;
+  let offset = 8;
+  while (offset + 8 <= bytes.length) {
+    const length = u32(bytes, offset, false);
+    const type = offset + 4;
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (chunkTypeIs(bytes, type, 'IDAT')) break;
+    const isIhdr = chunkTypeIs(bytes, type, 'IHDR');
+    if (dataEnd + 4 > bytes.length) {
+      if (!isIhdr) headerTruncated = true;
+      break;
+    }
+    if (chunkTypeIs(bytes, type, 'eXIf')) {
+      sawExif = true;
+      const value = tiffOrientation(bytes, dataStart, dataEnd);
+      if (value) orientation = value;
+      if (orientation >= 5) orientationTrusted = false;
+    }
+    offset = dataEnd + 4;
+  }
+  if (headerTruncated && !sawExif) orientationTrusted = false;
+  const info = { width, height, orientation };
+  if (!orientationTrusted) info.orientationTrusted = false;
+  return info;
 }
 
 function readWebpHeader(bytes) {
@@ -158,6 +193,7 @@ export function decodePlan(info) {
   const side = Math.max(width, height);
   const pixels = width * height;
   if (!(side > 0) || side > REFUSE_SIDE || pixels > REFUSE_PIXELS) return { mode: 'refuse' };
+  if (info.orientationTrusted === false) return { mode: 'full' };
   if (side > MAX_SOURCE_SIDE || pixels > MAX_PIXELS) {
     const [fittedWidth, fittedHeight] = fit(width, height, MAX_SOURCE_SIDE, MAX_PIXELS);
     return { mode: 'resize', width: fittedWidth, height: fittedHeight };
