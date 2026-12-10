@@ -1,4 +1,4 @@
-import { dialogHeader, escape, icon, message, openDialog, setBusy } from './ui.js';
+import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
 
 export function isEditedOcr(ocr) {
   return ocr?.edited === true || (ocr?.edited === undefined && Boolean(ocr?.text?.trim()) && (!Array.isArray(ocr.lines) || ocr.lines.length === 0));
@@ -403,6 +403,8 @@ export function openExport(doc) {
   const status = dialog.querySelector('.inline-message');
   const formats = [...dialog.querySelectorAll('[data-format]:not(:disabled)')];
   for (const button of formats) button.addEventListener('click', async () => {
+    const finishFocus = handoffDialogFocus(dialog, button);
+    let focusTarget = button;
     ready.hidden = true;
     if (url) { URL.revokeObjectURL(url); url = undefined; }
     setBusy(dialog, true);
@@ -410,7 +412,9 @@ export function openExport(doc) {
     status.textContent = '이 기기에서 파일을 만드는 중…';
     try {
       const { exportDocument } = await import('./output.js');
+      if (!dialog.open) return;
       const { blob, filename, textReport } = await exportDocument(doc, button.dataset.format);
+      if (!dialog.open) return;
       url = URL.createObjectURL(blob);
       file = prepareShareFile(blob, filename);
       const canShare = Boolean(file && navigator.canShare?.({ files: [file] }));
@@ -425,12 +429,15 @@ export function openExport(doc) {
         : canShare
           ? '파일을 준비했어요.'
           : '파일을 준비했어요. 이 형식이나 환경에서는 공유할 수 없어 파일 저장을 사용해 주세요.';
+      focusTarget = anchor;
     } catch (error) {
+      if (!dialog.open) return;
       console.error('Scan export failed:', error);
       status.textContent = message(error, '파일을 만들지 못했어요.');
     } finally {
       formats.forEach((item) => { item.disabled = false; });
       setBusy(dialog, false);
+      finishFocus?.(focusTarget);
     }
   });
   share.addEventListener('click', async () => {

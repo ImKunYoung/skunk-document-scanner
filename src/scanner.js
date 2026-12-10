@@ -1,5 +1,5 @@
 import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
-import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
+import { dialogHeader, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
 
 export function openScanner({ importOnly, append, onFinish }) {
   const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
@@ -188,13 +188,14 @@ export function openScanner({ importOnly, append, onFinish }) {
   async function startCamera() {
     if (ended || starting || hasLiveVideo()) return;
     if (stream) teardownCamera({ stopTracks: true });
+    const finishFocus = handoffDialogFocus(dialog, startButton);
     starting = true;
     if (startButton) startButton.disabled = true;
     say('카메라를 여는 중…');
     let media;
     try {
       media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
-      if (ended) {
+      if (!dialog.open) {
         (media.getTracks?.() ?? media.getVideoTracks?.() ?? []).forEach((track) => track.stop?.());
         return;
       }
@@ -215,7 +216,7 @@ export function openScanner({ importOnly, append, onFinish }) {
       stream = media;
       video.srcObject = media;
       await video.play();
-      if (ended) {
+      if (!dialog.open) {
         teardownCamera({ stopTracks: true });
         return;
       }
@@ -234,14 +235,16 @@ export function openScanner({ importOnly, append, onFinish }) {
     } catch (error) {
       teardownCamera({ stopTracks: true });
       (media?.getTracks?.() ?? media?.getVideoTracks?.() ?? []).forEach((track) => track.stop?.());
-      if (ended) return;
+      if (!dialog.open) return;
       if (startOverlay) startOverlay.hidden = false;
       const denied = error?.name === 'NotAllowedError' || error?.name === 'SecurityError';
       say(denied ? '카메라 권한이 거부됐어요. 브라우저 설정에서 허용하거나 사진을 가져오세요.' : '카메라를 열 수 없어요. 다른 앱에서 사용 중인지 확인하거나 사진을 가져오세요.');
     } finally {
       starting = false;
       if (startButton) startButton.disabled = busy;
-      if (shutter) shutter.disabled = busy || !hasLiveVideo();
+      const live = hasLiveVideo();
+      if (shutter) shutter.disabled = busy || !live;
+      finishFocus?.(live ? shutter : startButton);
     }
   }
 

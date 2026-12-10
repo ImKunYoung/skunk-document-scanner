@@ -68,6 +68,25 @@ export function openDialog(className, content, onClose) {
   return dialog;
 }
 
+export function handoffDialogFocus(dialog, source) {
+  if (document.activeElement !== source) return;
+
+  let pending = true;
+  function cancel() {
+    pending = false;
+    document.removeEventListener('focusin', cancel, true);
+    dialog.removeEventListener('close', cancel);
+  }
+
+  document.addEventListener('focusin', cancel, true);
+  dialog.addEventListener('close', cancel);
+  return (target) => {
+    if (!pending) return;
+    cancel();
+    if (dialog.open) target?.focus();
+  };
+}
+
 export function setBusy(dialog, busy) {
   if (busy) dialog.setAttribute('aria-busy', 'true');
   else dialog.removeAttribute('aria-busy');
