@@ -4,7 +4,8 @@ import { openEditor } from './editor.js';
 import { openScanner } from './scanner.js';
 import { collectOcrPages, normalized as normalize, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
-import { documentView, frame, libraryResults, libraryView } from './views.js';
+import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from './storage.js';
+import { documentView, frame, libraryResults, libraryView, storagePanel } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
 
 const app = document.querySelector('#app');
@@ -28,7 +29,9 @@ let reordering = false;
 let pendingEditor;
 let historyPop = false;
 let explicitClose = false;
-let privateLabel = '이 기기에 저장';
+let privateLabel = '이 브라우저에 저장';
+let storageStatus = summarizeStorage({ offlineReady: null });
+let storageMessage = '';
 let toastTimer;
 
 function toast(text) {
@@ -113,13 +116,29 @@ function showLocal() {
   for (const node of app.querySelectorAll('[data-local]')) node.textContent = privateLabel;
 }
 
+function updateStoragePanel(focusMessage = false) {
+  const panel = app.querySelector('[data-storage-panel]');
+  if (!panel) return;
+  const hadFocus = panel.contains(document.activeElement);
+  panel.outerHTML = storagePanel(storageStatus, storageMessage);
+  if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
+}
+
+async function refreshStorageStatus(messageText) {
+  const panel = app.querySelector('[data-storage-panel]');
+  const hadFocus = panel?.contains(document.activeElement) ?? false;
+  storageStatus = await readStorageStatus(undefined, storageStatus.offlineReady);
+  if (messageText !== undefined) storageMessage = messageText;
+  updateStoragePanel(hadFocus);
+}
+
 function render() {
   const { doc, page } = current();
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
     media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
   } else {
-    app.innerHTML = frame(libraryView(query, sort), true);
+    app.innerHTML = frame(libraryView(query, sort, storageStatus, storageMessage), true);
     refreshResults();
   }
   showLocal();
@@ -181,7 +200,7 @@ function scan(doc, importOnly) {
   };
   document.addEventListener('click', noteExplicit, true);
   document.addEventListener('keydown', noteExplicit, true);
-  openScanner({ importOnly, async append(blob, { mode, pixels, corners }) {
+  openScanner({ importOnly, storageStatus, async append(blob, { mode, pixels, corners }) {
     const raw = pixels ?? await decodeImage(blob);
     try {
       const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -200,7 +219,7 @@ function scan(doc, importOnly) {
     } finally {
       if (!pixels) raw.close?.();
     }
-  }, onFinish(count) {
+  }, onFinish(count, pending = 0) {
     document.removeEventListener('click', noteExplicit, true);
     document.removeEventListener('keydown', noteExplicit, true);
     const closedExplicitly = explicitClose;
@@ -210,8 +229,14 @@ function scan(doc, importOnly) {
       if (activeDoc?.id === next.id) activeDoc = next;
       if (!historyPop && closedExplicitly) go(next, newest);
       else if (!historyPop && !routeId()) render();
-      toast(`${count}장을 보관함에 저장했어요.`);
+      toast(pending
+        ? `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요. 이미 저장된 문서는 그대로 있어요.`
+        : `${count}장을 보관함에 저장했어요.`);
+    } else if (pending) {
+      if (!historyPop && !routeId()) render();
+      toast('실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.');
     }
+    if (count) void refreshStorageStatus();
   } });
 }
 
@@ -265,7 +290,7 @@ function help() {
   openDialog('action-dialog', `${dialogHeader('설치 및 사용 방법')}
     <div class="action-body usage">
       <p>${icon('camera')}<span><strong>1. 문서나 책을 스캔</strong>카메라를 켜거나 사진을 가져오세요. 펼친 책은 책 모드에서 왼쪽, 오른쪽 순으로 저장됩니다.</span></p>
-      <p>${icon('crop')}<span><strong>2. 확인하고 내보내기</strong>페이지를 보정하고 글자를 인식한 뒤 PDF, JPG, TXT로 저장하세요. 브라우저 데이터를 지우기 전 필요한 문서를 내보내세요.</span></p>
+      <p>${icon('crop')}<span><strong>2. 확인하고 내보내기</strong>페이지를 보정하고 글자를 인식한 뒤 PDF, JPG, TXT로 저장하세요. 내 보관함 위쪽에서 이 출처의 예상 사용량과 자동 삭제 방지 상태를 확인하고 지속 저장을 요청할 수 있어요. 오프라인으로 다시 열 수 있는 것과 오래 보관되는 것은 달라요. 브라우저 데이터를 지우기 전 필요한 문서를 내보내세요.</span></p>
       <p>${icon('shield')}<span><strong>3. 홈 화면에 추가</strong>iPhone은 Safari의 공유 메뉴에서 ‘홈 화면에 추가’를 선택하세요. Chrome과 Edge에서는 주소창이나 브라우저 메뉴에서 설치할 수 있습니다. 설치와 카메라에는 HTTPS 또는 localhost가 필요합니다.</span></p>
     </div>`);
 }
@@ -291,6 +316,21 @@ app.addEventListener('click', async (event) => {
       case 'scan': scan(doc, false); break;
       case 'import': scan(doc, true); break;
       case 'help': help(); break;
+      case 'refresh-storage': {
+        button.disabled = true;
+        button.textContent = '확인하는 중…';
+        await refreshStorageStatus('저장 상태를 다시 확인했어요.');
+        break;
+      }
+      case 'request-persist': {
+        button.disabled = true;
+        button.textContent = '요청하는 중…';
+        const result = await requestPersistentStorage(undefined, storageStatus.offlineReady);
+        storageStatus = result.status;
+        storageMessage = persistRequestMessage(result.granted);
+        updateStoragePanel(true);
+        break;
+      }
       case 'clear-search': {
         query = '';
         const input = app.querySelector('#document-search');
@@ -414,6 +454,7 @@ async function boot() {
   try {
     library = await openLibrary({ onBlocked: showBlocked });
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
+    storageStatus = await readStorageStatus(undefined, storageStatus.offlineReady);
     await openDocument(routeId(), true);
   } catch {
     showStartupError();
@@ -424,7 +465,10 @@ await boot();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).then(() => navigator.serviceWorker.ready).then(() => {
-    privateLabel = '오프라인 준비됨';
-    showLocal();
-  }).catch(() => { /* Document storage still works when app cache registration is unavailable. */ });
+    storageStatus = summarizeStorage({ ...storageStatus, offlineReady: true });
+    updateStoragePanel();
+  }).catch(() => {
+    storageStatus = summarizeStorage({ ...storageStatus, offlineReady: false });
+    updateStoragePanel();
+  });
 }

@@ -1,5 +1,6 @@
 import { SEARCH_EXCERPT_LIMIT } from './store.js';
 import { escape, icon } from './ui.js';
+import { storageStatusCopy } from './storage.js';
 
 const day = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' });
 const date = (value) => day.format(new Date(value));
@@ -7,7 +8,26 @@ const brand = `<button type="button" class="brand" data-action="home" aria-label
   <img src="./scan.svg" width="42" height="42" alt=""><span><strong>스컹크 스캔</strong><small>SKUNK SCAN</small></span></button>`;
 const originNote = '앱은 스캔과 OCR을 올리지 않습니다. 데이터는 이 브라우저 출처에 있으며 같은 출처와 격리되지 않습니다. 신뢰하는 HTTPS 전용 주소가 안전하고, 브라우저 데이터 삭제는 막지 않습니다.';
 const footerNote = '스캔과 OCR은 올리지 않습니다. 저장은 이 브라우저 출처이며 전용 금고가 아닙니다. 신뢰하는 HTTPS 전용 주소가 안전합니다.';
-const local = `<span class="local-badge">${icon('lock')}<span data-local>이 기기에 저장</span></span>`;
+const local = `<span class="local-badge">${icon('lock')}<span data-local>이 브라우저에 저장</span></span>`;
+
+export function storagePanel(status, messageText = '') {
+  const copy = storageStatusCopy(status);
+  return `<section class="storage-panel${copy.warning ? ' warning' : ''}" aria-labelledby="storage-heading" data-storage-panel>
+    <div class="storage-panel-copy">${icon(copy.warning ? 'info' : 'shield')}<div>
+      <h2 id="storage-heading">브라우저 저장 상태</h2>
+      <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
+      <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
+      <p><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
+      ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
+      <p>${escape(copy.exportGuidance)}</p>
+    </div></div>
+    <div class="storage-panel-actions">
+      ${copy.canRequestPersist ? '<button type="button" class="button secondary" data-action="request-persist">지속 저장 요청하기</button>' : ''}
+      <button type="button" class="button quiet" data-action="refresh-storage">저장 상태 다시 확인</button>
+      <p class="inline-message" role="status" tabindex="-1" data-storage-message>${escape(messageText)}</p>
+    </div>
+  </section>`;
+}
 
 export function frame(content, atHome) {
   return `<aside class="desktop-rail">
@@ -59,11 +79,12 @@ const heroArt = `<svg class="hero-art" viewBox="0 0 400 288" aria-hidden="true">
   <text x="352" y="257" fill="#547762" font-size="9" font-family="monospace" letter-spacing="1.4">01</text>
 </svg>`;
 
-export function libraryView(query, sort) {
+export function libraryView(query, sort, storageStatus, storageMessage = '') {
   return `<header class="workspace-header">
       <div><p class="eyebrow">${icon('library')} 문서 작업 공간</p><h1>내 보관함</h1><p>스캔한 책과 문서를 한 곳에서 관리하세요.</p></div>
       ${local}
     </header>
+    ${storagePanel(storageStatus, storageMessage)}
     <section class="hero" aria-label="스캔 시작">
       ${heroArt}
       <div class="hero-copy"><p class="hero-kicker"><span></span> 문서 · 책 스캐너</p>
