@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
-import { importFileKey, partitionImport } from '../src/scanner.js';
+import { importFileFingerprint, importFileKey, partitionImport } from '../src/scanner.js';
 import { buildModeChangePages } from '../src/mode-change.js';
 
 const distDir = resolve('dist');
@@ -60,6 +61,33 @@ async function pngBuffer(color) {
     await browser.close();
   }
 }
+
+test('importFileFingerprint hashes file contents and falls back when crypto.subtle is unavailable', async () => {
+  const bytesA = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  const bytesB = new Uint8Array([1, 2, 3, 4, 5, 7]);
+  const fileA1 = { name: 'same.png', size: 6, lastModified: 1000, arrayBuffer: async () => bytesA.buffer.slice(0) };
+  const fileA2 = { name: 'renamed.png', size: 6, lastModified: 2000, arrayBuffer: async () => bytesA.buffer.slice(0) };
+  const fileB = { name: 'same.png', size: 6, lastModified: 1000, arrayBuffer: async () => bytesB.buffer.slice(0) };
+
+  const expectedA1 = `${importFileKey(fileA1)}\0sha256:${createHash('sha256').update(bytesA).digest('hex')}`;
+  const expectedA2 = `${importFileKey(fileA2)}\0sha256:${createHash('sha256').update(bytesA).digest('hex')}`;
+  const expectedB = `${importFileKey(fileB)}\0sha256:${createHash('sha256').update(bytesB).digest('hex')}`;
+
+  assert.equal(await importFileFingerprint(fileA1), expectedA1);
+  assert.equal(await importFileFingerprint(fileA2), expectedA2);
+  assert.equal(await importFileFingerprint(fileB), expectedB);
+  assert.notEqual(expectedA1, expectedA2);
+  assert.notEqual(expectedA1, expectedB);
+
+  const originalCrypto = globalThis.crypto;
+  Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+  try {
+    assert.equal(await importFileFingerprint(fileA1), expectedA1);
+    assert.equal(await importFileFingerprint(fileB), expectedB);
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true });
+  }
+});
 
 test('partitionImport skips persisted keys from existing pages and handles legacy docs without importedFileKey', () => {
   const fileA = { name: 'a.png', size: 100, lastModified: 1000 };
@@ -146,6 +174,52 @@ test('reopening import dialog for the same document skips already-imported files
     await page.getByText('파일 1개 중 1개를 저장했어요. 이미 저장한 파일 1개(page-1.png)는 다시 추가하지 않았어요.').waitFor();
     await page.locator('dialog.scanner-dialog [data-done]').click();
     await page.locator('.page-thumb').nth(1).waitFor();
+    assert.equal(await page.locator('.page-thumb').count(), 2);
+  } finally {
+    await browser.close();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('different-folder files with identical name, size, and mtime but different content are not skipped', async () => {
+  const { server, url } = await startDistServer();
+  const dir = await mkdtemp(join(tmpdir(), 'skunk-issue-87-collision-'));
+  const dirA = join(dir, 'a');
+  const dirB = join(dir, 'b');
+  await mkdir(dirA);
+  await mkdir(dirB);
+  const pathA = join(dirA, 'same.png');
+  const pathB = join(dirB, 'same.png');
+  const bufA = await pngBuffer('#112233');
+  const bufB = await pngBuffer('#445566');
+  const paddedLen = Math.max(bufA.length, bufB.length);
+  const pad = (buf) => Buffer.concat([buf, Buffer.alloc(paddedLen - buf.length)]);
+  await writeFile(pathA, pad(bufA));
+  await writeFile(pathB, pad(bufB));
+  const mtime = new Date(1700000000000);
+  await utimes(pathA, mtime, mtime);
+  await utimes(pathB, mtime, mtime);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(url, { waitUntil: 'networkidle' });
+
+    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([pathA]);
+    await page.getByText('파일 1개 중 1개를 저장했어요.').waitFor();
+    await page.locator('dialog.scanner-dialog [data-done]').click();
+
+    await page.getByRole('button', { name: '사진 추가' }).click();
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([pathB]);
+    await page.getByText('파일 1개 중 1개를 저장했어요.').waitFor();
+    await page.locator('dialog.scanner-dialog [data-done]').click();
+    await page.locator('.page-thumb').nth(1).waitFor();
+    assert.equal(await page.locator('.page-thumb').count(), 2);
+
+    await page.getByRole('button', { name: '사진 추가' }).click();
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([pathA]);
+    await page.getByText('이미 저장한 파일 1개(same.png)는 다시 추가하지 않았어요.').waitFor();
     assert.equal(await page.locator('.page-thumb').count(), 2);
   } finally {
     await browser.close();
