@@ -42,17 +42,12 @@ function jpegBigEndian(width, height, orientation) {
 }
 
 function png(width, height) {
-  const bytes = new Uint8Array(24);
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
-  bytes[16] = width >>> 24;
-  bytes[17] = width >>> 16;
-  bytes[18] = width >>> 8;
-  bytes[19] = width;
-  bytes[20] = height >>> 24;
-  bytes[21] = height >>> 16;
-  bytes[22] = height >>> 8;
-  bytes[23] = height;
-  return bytes;
+  return joinBytes([
+    pngSignature(),
+    ihdrChunk(width, height),
+    pngChunk('IDAT', Uint8Array.from([0])),
+    pngChunk('IEND', new Uint8Array(0)),
+  ]);
 }
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
@@ -282,7 +277,7 @@ test('a 10MB buffer with a 100x100 JPEG header plans full', () => {
 });
 
 test('WebP VP8X is read and unknown bytes plan full', () => {
-  assert.deepEqual(readImageHeader(webp(320, 240)), { width: 320, height: 240, orientation: 1 });
+  assert.deepEqual(readImageHeader(webp(320, 240)), { width: 320, height: 240, orientation: 1, orientationTrusted: false });
   const junk = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   assert.equal(readImageHeader(junk), null);
   assert.deepEqual(decodePlan(null), { mode: 'full' });
