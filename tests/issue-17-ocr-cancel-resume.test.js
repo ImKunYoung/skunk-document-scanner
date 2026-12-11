@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright-core';
+import { build, preview } from 'vite';
+
+async function loadBuiltOutputModule(t) {
+  const work = await mkdtemp(join(tmpdir(), 'issue-17-unit-'));
+  t.after(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+  await build({
+    build: { outDir: work, emptyOutDir: true },
+    logLevel: 'silent',
+  });
+  const assetsDir = path.join(work, 'assets');
+  const outputFile = readdirSync(assetsDir).find((name) => /^output-.*\.js$/.test(name));
+  assert.ok(outputFile, 'Expected built output-*.js in temp build assets');
+  const mod = await import(pathToFileURL(path.join(assetsDir, outputFile)).href);
+  const recognizePages = mod.recognizePages ?? Object.values(mod).find((fn) => typeof fn === 'function' && fn.length === 4);
+  const releaseOcrWorker = mod.releaseOcrWorker;
+  assert.ok(recognizePages, 'Expected recognizePages export');
+  return { recognizePages, releaseOcrWorker };
+}
+
+test('unit: recognizePages keeps length 4, aborts fetch cleanly, times out unresponsive recognize, and terminates workers', async (t) => {
+  const prevWorker = globalThis.Worker;
+  const prevFetch = globalThis.fetch;
+  const workers = [];
+  let hangFetch = false;
+  let hangRecognizeAt = -1;
+  let recognizeCount = 0;
+
+  globalThis.Worker = class MockWorker {
+    constructor() {
+      this.actions = [];
+      this.terminated = false;
+      workers.push(this);
+    }
+    postMessage({ jobId, action }) {
+      this.actions.push(action);
+      if (action === 'recognize') {
+        recognizeCount += 1;
+        if (recognizeCount === hangRecognizeAt) {
+          return;
+        }
+      }
+      queueMicrotask(() => {
+        if (this.terminated) return;
+        const data = action === 'recognize'
+          ? { text: `page-${recognizeCount}`, blocks: [{ paragraphs: [{ lines: [{ text: `page-${recognizeCount}`, bbox: { x0: 0, y0: 0, x1: 10, y1: 10 } }] }] }] }
+          : {};
+        this.onmessage?.({ data: { jobId, status: 'resolve', data } });
+      });
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+
+  globalThis.fetch = (url, init) => {
+    if (!hangFetch) {
+      return Promise.resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+    }
+    return new Promise((resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        reject(new DOMException('aborted', 'AbortError'));
+        return;
+      }
+      signal?.addEventListener('abort', () => {
+        reject(new DOMException('aborted', 'AbortError'));
+      }, { once: true });
+    });
+  };
+
+  t.after(() => {
+    globalThis.Worker = prevWorker;
+    globalThis.fetch = prevFetch;
+  });
+
+  const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
+  assert.equal(recognizePages.length, 4);
+
+  const fakeImage = { arrayBuffer: async () => new ArrayBuffer(4) };
+
+  hangFetch = true;
+  const fetchAbort = new AbortController();
+  const fetchPromise = recognizePages([fakeImage], 'eng', undefined, { signal: fetchAbort.signal });
+  setTimeout(() => fetchAbort.abort(), 15);
+  await assert.rejects(fetchPromise, (error) => error?.name === 'AbortError' && /중단/.test(error.message));
+  assert.equal(workers.length, 0);
+
+  hangFetch = false;
+  hangRecognizeAt = 1;
+  recognizeCount = 0;
+  await assert.rejects(
+    () => recognizePages([fakeImage], 'eng', undefined, { pageTimeoutMs: 30 }),
+    (error) => /시간이 초과/.test(error.message),
+  );
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].terminated, true);
+
+  workers.length = 0;
+  hangRecognizeAt = -1;
+  recognizeCount = 0;
+  const initial = await recognizePages([fakeImage], 'eng');
+  assert.equal(initial[0].text, 'page-1');
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].terminated, false);
+
+  const delivered = [];
+  hangRecognizeAt = 3;
+  const midAbort = new AbortController();
+  await assert.rejects(
+    () => recognizePages(
+      [fakeImage, fakeImage],
+      'eng',
+      undefined,
+      (index, page) => {
+        delivered.push({ index, text: page.text });
+        if (index === 0) setTimeout(() => midAbort.abort(), 10);
+      },
+      { signal: midAbort.signal },
+    ),
+    (error) => error?.name === 'AbortError' && error.partialResults?.length === 1,
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].text, 'page-2');
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].terminated, true);
+
+  workers.length = 0;
+  hangRecognizeAt = -1;
+  const recovered = await recognizePages([fakeImage], 'eng');
+  assert.equal(recovered[0].text, 'page-4');
+  assert.equal(workers.length, 1);
+  assert.equal(workers[0].terminated, false);
+  releaseOcrWorker?.();
+});
+
+async function createPageFixtures(browser) {
+  const page = await browser.newPage();
+  try {
+    const encoded = await page.evaluate(() => {
+      return ['FIRST', 'SECOND', 'THIRD'].map((label) => {
+        const sheet = document.createElement('canvas');
+        sheet.width = 800;
+        sheet.height = 600;
+        const ctx = sheet.getContext('2d');
+        ctx.fillStyle = '#faf8f0';
+        ctx.fillRect(0, 0, 800, 600);
+        ctx.fillStyle = '#15231c';
+        ctx.font = 'bold 48px Arial';
+        ctx.fillText(label, 120, 200);
+        return sheet.toDataURL('image/png').split(',')[1];
+      });
+    });
+    return encoded.map((data, index) => ({
+      name: `doc-${index + 1}.png`,
+      mimeType: 'image/png',
+      buffer: Buffer.from(data, 'base64'),
+    }));
+  } finally {
+    await page.close();
+  }
+}
+
+async function setupControlledOcrPage(browser, origin, t) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(() => {
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    window.__ocrMock = {
+      behavior: 'normal',
+      recognizeCalls: 0,
+      hangAtCall: 0,
+      failAtCall: 0,
+      terminatedWorkers: 0,
+      pendingResolve: null,
+      timeoutDelayMs: 60000,
+    };
+    window.setTimeout = (fn, delay, ...args) => {
+      const effectiveDelay = delay === 60000 ? window.__ocrMock.timeoutDelayMs : delay;
+      return nativeSetTimeout(fn, effectiveDelay, ...args);
+    };
+    window.Worker = class ControlledOcrWorker {
+      constructor() {
+        this.terminated = false;
+      }
+      postMessage({ jobId, action }) {
+        if (this.terminated) return;
+        if (action !== 'recognize') {
+          queueMicrotask(() => {
+            if (this.terminated) return;
+            this.onmessage?.({ data: { jobId, status: 'resolve', data: {} } });
+          });
+          return;
+        }
+        window.__ocrMock.recognizeCalls += 1;
+        const callNumber = window.__ocrMock.recognizeCalls;
+        if (window.__ocrMock.hangAtCall === callNumber || window.__ocrMock.behavior === 'hang') {
+          window.__ocrMock.pendingJob = { worker: this, jobId, callNumber };
+          return;
+        }
+        nativeSetTimeout(() => {
+          if (this.terminated) return;
+          if (window.__ocrMock.failAtCall === callNumber) {
+            this.onmessage?.({ data: { jobId, status: 'reject', data: `모의 ${callNumber}번째 인식 실패` } });
+            return;
+          }
+          const text = `인식 결과 ${callNumber}`;
+          this.onmessage?.({
+            data: {
+              jobId,
+              status: 'resolve',
+              data: {
+                text,
+                blocks: [{ paragraphs: [{ lines: [{ text, bbox: { x0: 10, y0: 10, x1: 100, y1: 40 } }] }] }],
+              },
+            },
+          });
+        }, 25);
+      }
+      terminate() {
+        if (!this.terminated) {
+          this.terminated = true;
+          window.__ocrMock.terminatedWorkers += 1;
+        }
+      }
+    };
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  t.after(async () => {
+    await context.close();
+  });
+  await page.goto(origin);
+  await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
+  return { page, errors };
+}
+
+async function importFixtures(page, fixtures) {
+  await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
+  const scanDialog = page.getByRole('dialog');
+  await scanDialog.locator('input[type="file"]').setInputFiles(fixtures);
+  await scanDialog.getByRole('button', { name: `완료 · ${fixtures.length}장` }).click();
+  await scanDialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: new RegExp(`^${fixtures.length}페이지`) }).waitFor();
+}
+
+test('E2E: cancel mid-run, unresponsive timeout, partial apply, and resume without recomputing completed pages', { timeout: 90_000 }, async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'skunk-issue-17-e2e-'));
+  const outDir = join(work, 'site');
+  let server;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    if (server) {
+      await new Promise((resolve) => {
+        server.httpServer.close(resolve);
+        server.httpServer.closeAllConnections();
+      });
+    }
+    await rm(work, { recursive: true, force: true });
+  });
+
+  await build({ logLevel: 'error', build: { outDir, emptyOutDir: true } });
+  server = await preview({ logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await chromium.launch({
+    executablePath: process.env.BROWSER_PATH || undefined,
+    headless: true,
+  });
+  const fixtures = await createPageFixtures(browser);
+
+  await t.test('canceling multi-page OCR via button and Escape preserves existing text, applies completed pages explicitly, and resumes remaining pages without recomputing', async (sub) => {
+    const { page, errors } = await setupControlledOcrPage(browser, origin, sub);
+    await importFixtures(page, fixtures);
+
+    await page.getByRole('button', { name: /^1페이지/ }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('현재 페이지 텍스트').fill('기존 1페이지 교정본');
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+
+    await page.evaluate(() => {
+      window.__ocrMock.hangAtCall = 3;
+      window.__ocrMock.recognizeCalls = 0;
+    });
+
+    await dialog.getByLabel('범위').selectOption('all');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.locator('[data-overwrite-confirm]').waitFor();
+    await dialog.locator('[data-ocr-replace-edited]').click();
+
+    const cancelButton = dialog.locator('[data-ocr-cancel]');
+    await cancelButton.waitFor({ state: 'visible' });
+    assert.equal(await cancelButton.isDisabled(), false);
+
+    await page.waitForFunction(() => window.__ocrMock.pendingJob?.callNumber === 3);
+    assert.equal(await dialog.getByRole('button', { name: '닫기' }).isDisabled(), true);
+
+    await page.keyboard.press('Escape');
+    await dialog.getByText(/총 3장 중 1~2페이지 인식을 완료했고, 3페이지에서 중단됐어요/).waitFor();
+    assert.equal(await dialog.isVisible(), true);
+    assert.equal(await dialog.getByRole('button', { name: '닫기' }).isDisabled(), false);
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '기존 1페이지 교정본');
+    assert.equal(await page.evaluate(() => window.__ocrMock.terminatedWorkers), 1);
+
+    await dialog.locator('[data-ocr-apply-partial]').waitFor({ state: 'visible' });
+    assert.equal(await dialog.locator('[data-ocr-apply-partial]').textContent(), '완료한 2장 적용');
+    assert.equal(await dialog.locator('[data-ocr-resume]').textContent(), '남은 1장 이어서 인식');
+
+    await dialog.locator('[data-ocr-apply-partial]').click();
+    await dialog.getByText('완료한 1~2페이지 결과를 적용했어요. 남은 1장을 이어서 인식할 수 있어요.').waitFor();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '인식 결과 1');
+    assert.equal(await dialog.locator('[data-preserved-text]').textContent(), '기존 1페이지 교정본');
+    assert.equal(await dialog.locator('[data-ocr-apply-partial]').isVisible(), false);
+    assert.equal(await dialog.locator('[data-ocr-resume]').isVisible(), true);
+
+    await page.evaluate(() => {
+      window.__ocrMock.hangAtCall = 0;
+      window.__ocrMock.recognizeCalls = 0;
+    });
+    await dialog.locator('[data-ocr-resume]').click();
+    await dialog.getByText('문자 인식을 완료했어요. 교체된 교정본은 해당 페이지의 문자 인식 창에서 복구할 수 있어요.').waitFor();
+    assert.equal(await page.evaluate(() => window.__ocrMock.recognizeCalls), 1);
+
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: /^3페이지/ }).click();
+    await page.getByText('텍스트 있음', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '인식 결과 1');
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('unresponsive worker times out cleanly, allows closing and retrying in the same dialog, and mid-page failure resumes without recomputing', async (sub) => {
+    const { page, errors } = await setupControlledOcrPage(browser, origin, sub);
+    await importFixtures(page, fixtures);
+
+    await page.getByRole('button', { name: /^1페이지/ }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+
+    await page.evaluate(() => {
+      window.__ocrMock.timeoutDelayMs = 120;
+      window.__ocrMock.behavior = 'hang';
+      window.__ocrMock.recognizeCalls = 0;
+    });
+
+    await dialog.getByLabel('범위').selectOption('all');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.getByText(/문자 인식 시간이 초과되었습니다/).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: '닫기' }).isDisabled(), false);
+    assert.equal(await page.evaluate(() => window.__ocrMock.terminatedWorkers), 1);
+
+    await page.evaluate(() => {
+      window.__ocrMock.timeoutDelayMs = 60000;
+      window.__ocrMock.behavior = 'normal';
+      window.__ocrMock.failAtCall = 3;
+      window.__ocrMock.recognizeCalls = 0;
+    });
+
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.getByText(/총 3장 중 1~2페이지 인식을 완료했고, 3페이지에서 실패했어요/).waitFor();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '');
+
+    await page.evaluate(() => {
+      window.__ocrMock.failAtCall = 0;
+      window.__ocrMock.recognizeCalls = 0;
+    });
+    await dialog.locator('[data-ocr-resume]').click();
+    await dialog.getByText('문자 인식을 완료했어요.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.__ocrMock.recognizeCalls), 1);
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '인식 결과 1');
+
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: /^2페이지/ }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '인식 결과 2');
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: /^3페이지/ }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '인식 결과 1');
+    assert.deepEqual(errors, []);
+  });
+
+  await t.test('cancel button aborts mid-run and closing dialog after timeout works cleanly without overwriting saved text', async (sub) => {
+    const { page, errors } = await setupControlledOcrPage(browser, origin, sub);
+    await importFixtures(page, fixtures);
+
+    await page.getByRole('button', { name: /^1페이지/ }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('현재 페이지 텍스트').fill('보존될 텍스트');
+    await dialog.getByRole('button', { name: '텍스트 저장' }).click();
+    await dialog.getByText('텍스트를 저장했어요.').waitFor();
+
+    await page.evaluate(() => {
+      window.__ocrMock.hangAtCall = 2;
+      window.__ocrMock.recognizeCalls = 0;
+    });
+
+    await dialog.getByLabel('범위').selectOption('all');
+    await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+    await dialog.locator('[data-ocr-skip-edited]').click();
+
+    await page.waitForFunction(() => window.__ocrMock.pendingJob?.callNumber === 2);
+    await dialog.locator('[data-ocr-cancel]').click();
+    await dialog.getByText(/총 2장 중 2페이지 인식을 완료했고, 3페이지에서 중단됐어요/).waitFor();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '보존될 텍스트');
+
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.reload();
+
+    await page.getByRole('button', { name: /^1페이지/ }).click();
+    await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+    assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '보존될 텍스트');
+    await dialog.getByRole('button', { name: '닫기' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: /^2페이지/ }).click();
+    assert.equal(await page.getByText('텍스트 있음', { exact: true }).count(), 0);
+    assert.deepEqual(errors, []);
+  });
+});
