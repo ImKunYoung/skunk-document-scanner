@@ -78,6 +78,15 @@ function excerptFor(original, normIndex, normLength) {
 
 export const SEARCH_EXCERPT_LIMIT = 5;
 
+export function ocrMatches(summary, needle) {
+  if (!needle || !String(needle).trim()) return false;
+  if (Array.isArray(summary?.ocrPages) && summary.ocrPages.length > 0) {
+    return summary.ocrPages.some((page) => normalized(page?.text).includes(needle));
+  }
+  if (!Array.isArray(summary?.ocrTexts)) return false;
+  return summary.ocrTexts.some((text) => normalized(text).includes(needle));
+}
+
 export function searchExcerpts(summary, query) {
   const needle = normalized(String(query ?? '').trim());
   if (!needle || !summary?.ocrPages) return [];
