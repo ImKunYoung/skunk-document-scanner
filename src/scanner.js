@@ -1,5 +1,6 @@
 import { canvasBlob, detectDocument, imageCanvas, sceneDifference } from './vision.js';
 import { dialogHeader, escape, handoffDialogFocus, icon, message, openDialog, setBusy } from './ui.js';
+import { isQuotaError, quotaFailureGuidance, storageScannerNote } from './storage.js';
 
 export function deploymentTrust(isSecureContext) {
   if (isSecureContext === true) return { warnBeforePick: false, message: '' };
@@ -48,7 +49,7 @@ export function renderImportFailures(failures) {
 }
 
 
-export function openScanner({ importOnly, append, onFinish }) {
+export function openScanner({ importOnly, append, onFinish, storageStatus }) {
   const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let saved = 0;
@@ -65,9 +66,10 @@ export function openScanner({ importOnly, append, onFinish }) {
   let lastFrame;
   let lastCapture;
   let stableFrames = 0;
+  let pendingRetry = [];
 
   const dialog = openDialog('scanner-dialog', `
-    ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 기기에만 저장됩니다.')}
+    ${dialogHeader(importOnly ? '사진 가져오기' : '새 스캔', '스캔한 사진은 이 브라우저 출처에 저장됩니다.')}
     <div class="scanner-body">
       <div class="scanner-options">
         <fieldset class="segmented" aria-label="스캔 유형">
@@ -76,6 +78,7 @@ export function openScanner({ importOnly, append, onFinish }) {
         </fieldset>
         ${liveCamera ? '<label class="switch"><input type="checkbox" data-auto>자동 촬영</label>' : ''}
       </div>
+      ${storageStatus ? `<p class="storage-note">${icon('shield')}<span>${escape(storageScannerNote(storageStatus))}</span></p>` : ''}
       ${importOnly ? `<button type="button" class="drop-zone" aria-labelledby="drop-zone-label" aria-describedby="drop-zone-hint">
         <span class="drop-icon">${icon('images')}</span><strong id="drop-zone-label">사진을 선택하거나 여기에 놓기</strong>
         <span id="drop-zone-hint">여러 장을 한 번에 가져올 수 있어요.</span>
@@ -91,6 +94,7 @@ export function openScanner({ importOnly, append, onFinish }) {
       <p class="scan-status" role="status">${importOnly ? '펼친 책을 가져올 때는 책 모드를 선택하세요.' : liveCamera ? '종이의 모서리가 화면에 모두 보이도록 맞춰 주세요.' : '실시간 미리보기를 사용할 수 없어요. 사진을 찍거나 기존 사진을 선택하세요.'}</p>
       <div class="import-failures" data-import-failures></div>
       <button type="button" class="button quiet" data-retry-failed hidden>실패한 파일만 다시 시도</button>
+      <div class="retry-save-row" hidden><button type="button" class="button secondary" data-retry-save>실패한 사진 다시 저장</button></div>
       <input id="scan-files" type="file" accept="image/*,.heic,.heif" multiple hidden>
       ${!importOnly && !liveCamera ? '<input type="file" accept="image/*" capture="environment" data-capture hidden>' : ''}
       <div class="scanner-controls">
@@ -101,7 +105,7 @@ export function openScanner({ importOnly, append, onFinish }) {
     </div>`, () => {
     ended = true;
     teardownCamera({ stopTracks: true });
-    onFinish(saved);
+    onFinish(saved, pendingRetry.length + latestFailures.filter((item) => item.quota).length);
   });
 
   const video = dialog.querySelector('video');
@@ -120,12 +124,17 @@ export function openScanner({ importOnly, append, onFinish }) {
   const done = dialog.querySelector('[data-done]');
   const shutter = dialog.querySelector('[data-shutter]');
   const auto = dialog.querySelector('[data-auto]');
+  const retryRow = dialog.querySelector('.retry-save-row');
+  const retryButton = dialog.querySelector('[data-retry-save]');
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
   const noteSaved = (count) => {
     saved += count;
     done.textContent = `완료 · ${saved}장`;
   };
-
+  const updateRetryButton = () => {
+    retryRow.hidden = !pendingRetry.length;
+    if (pendingRetry.length) retryButton.textContent = `실패한 사진 다시 저장 (${pendingRetry.length}장)`;
+  };
   function hasLiveVideo(media = stream) {
     const tracks = media?.getVideoTracks?.() ?? [];
     return tracks.length > 0 && tracks.some((track) => track.readyState === 'live');
@@ -173,7 +182,7 @@ export function openScanner({ importOnly, append, onFinish }) {
   function lock(value) {
     busy = value;
     setBusy(dialog, value);
-    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed]')) input.disabled = value;
+    for (const input of dialog.querySelectorAll('input, .drop-zone, [data-file], [data-done], [data-retry-failed], [data-retry-save]')) input.disabled = value;
     if (shutter) shutter.disabled = value || !hasLiveVideo();
     if (startButton) startButton.disabled = value || starting;
   }
@@ -194,17 +203,25 @@ export function openScanner({ importOnly, append, onFinish }) {
     if (busy || video.readyState < 2) return;
     lock(true);
     say('스캔을 보정하는 중…');
+    let blob;
+    let observation;
     try {
       const pixels = imageCanvas(video);
-      const observation = frame ?? detectDocument(pixels, mode);
-      const blob = await canvasBlob(pixels);
+      observation = frame ?? detectDocument(pixels, mode);
+      blob = await canvasBlob(pixels);
       noteSaved(await append(blob, { pixels, mode, corners: observation?.corners ?? null }));
       lastCapture = observation;
       stableFrames = 0;
       say(hasLiveVideo() ? '저장했어요. 다음 장을 촬영하거나 완료를 누르세요.' : '저장했어요. 카메라를 다시 켜거나 사진을 가져오세요.');
     } catch (error) {
       if (auto) auto.checked = false;
-      say(message(error, '촬영한 사진을 저장하지 못했어요.'));
+      if (isQuotaError(error) && blob) {
+        pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null } });
+        updateRetryButton();
+        say(quotaFailureGuidance('capture'));
+      } else {
+        say(message(error, '촬영한 사진을 저장하지 못했어요.'));
+      }
     } finally {
       lock(false);
     }
@@ -301,10 +318,11 @@ export function openScanner({ importOnly, append, onFinish }) {
     }
   }
 
-  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped }) {
+  function showImportResult({ attempted, savedFiles, failed, pageCount, skipped, quotaFailed = false }) {
     const summary = describeImportResult({ mode, attempted, savedFiles, failed, pageCount });
     const skip = describeSkippedImport(skipped);
-    say(skip ? `${summary} ${skip}` : summary);
+    const quotaNote = quotaFailed ? quotaFailureGuidance('import') : '';
+    say([summary, skip, quotaNote].filter(Boolean).join(' '));
     latestFailures = failed;
     failuresBox.innerHTML = renderImportFailures(failed);
     retryFailed.hidden = failed.length === 0;
@@ -322,6 +340,7 @@ export function openScanner({ importOnly, append, onFinish }) {
     const failed = [];
     let savedFiles = 0;
     let pageCount = 0;
+    let quotaFailed = false;
     try {
       for (const [index, file] of pending.entries()) {
         say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
@@ -335,6 +354,16 @@ export function openScanner({ importOnly, append, onFinish }) {
           pageCount += count;
           savedFiles += 1;
         } catch (error) {
+          if (isQuotaError(error)) {
+            failed.push(...pending.slice(index).map((pendingFile) => ({
+              name: pendingFile.name,
+              reason: '저장 공간이 부족해 저장되지 않았어요',
+              file: pendingFile,
+              quota: true,
+            })));
+            quotaFailed = true;
+            break;
+          }
           failed.push({
             name: file.name,
             reason: message(error, '열 수 없는 이미지가 있어요. JPG나 PNG를 선택해 주세요.'),
@@ -348,10 +377,41 @@ export function openScanner({ importOnly, append, onFinish }) {
         failed,
         pageCount,
         skipped,
+        quotaFailed,
       });
     } finally {
       lock(false);
     }
+  }
+
+  async function retryPending() {
+    if (busy || ended || !pendingRetry.length) return;
+    lock(true);
+    let savedCount = 0;
+    let failure = '';
+    while (pendingRetry.length) {
+      const item = pendingRetry[0];
+      say('실패한 사진을 다시 저장하는 중…');
+      try {
+        const count = await append(item.blob, item.options);
+        noteSaved(count);
+        savedCount += count;
+        pendingRetry.shift();
+        updateRetryButton();
+      } catch (error) {
+        if (isQuotaError(error)) {
+          if (auto) auto.checked = false;
+          failure = quotaFailureGuidance('capture');
+        } else {
+          failure = message(error, '촬영한 사진을 저장하지 못했어요.');
+        }
+        break;
+      }
+    }
+    say(failure
+      ? `${savedCount ? `${savedCount}장을 저장했어요. ` : ''}${failure}`
+      : `${savedCount}장을 다시 저장했어요. 더 촬영하거나 완료를 누르세요.`);
+    lock(false);
   }
 
   dialog.addEventListener('change', (event) => {
@@ -395,6 +455,7 @@ export function openScanner({ importOnly, append, onFinish }) {
   }
   startButton?.addEventListener('click', liveCamera ? startCamera : () => acknowledgeTrust(() => capture.click()));
   shutter?.addEventListener('click', () => void shoot());
+  retryButton.addEventListener('click', () => void retryPending());
   dialog.querySelector('[data-file]')?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
   function importInput(input) {
     input.addEventListener('change', async () => {

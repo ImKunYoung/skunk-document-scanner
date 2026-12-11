@@ -209,7 +209,7 @@ test('single-side book rendering matches full rendering and cached rendering pai
 
     const cache = createRenderCache();
     const spotInput = { x: 228 / 500, y: 238 / 600, radius: 0.08 };
-    const spotCached = erasureToSource(bitmap, base, 0, spotInput, cache);
+    const spotCached = erasureToSource(bitmap, base, 0, spotInput, { cache });
     const spotPlain = erasureToSource(bitmap, base, 0, spotInput);
     const withSpot = { ...base, erasures: [spotCached] };
 
@@ -218,6 +218,29 @@ test('single-side book rendering matches full rendering and cached rendering pai
     }
     const cachedLeft = renderPages(bitmap, withSpot, 650, { onlySide: 0, cache })[0];
     const expectedLeft = renderPages(bitmap, withSpot, 650)[0];
+
+    const narrowed = {
+      ...base,
+      corners: [
+        { x: 0.08, y: 0.08 },
+        { x: 0.92, y: 0.08 },
+        { x: 0.92, y: 0.92 },
+        { x: 0.08, y: 0.92 },
+      ],
+    };
+    const widened = {
+      ...base,
+      corners: [
+        { x: 0.02, y: 0.04 },
+        { x: 0.98, y: 0.04 },
+        { x: 0.98, y: 0.96 },
+        { x: 0.02, y: 0.96 },
+      ],
+    };
+    const cornerCache = createRenderCache();
+    renderPages(bitmap, narrowed, 650, { onlySide: 0, cache: cornerCache });
+    const invalidatedLeft = renderPages(bitmap, widened, 650, { onlySide: 0, cache: cornerCache })[0];
+    const expectedWidenedLeft = renderPages(bitmap, widened, 650)[0];
 
     const originalCreate = document.createElement.bind(document);
     let creations = 0;
@@ -243,6 +266,8 @@ test('single-side book rendering matches full rendering and cached rendering pai
       leftOnlyLength: leftOnly.length,
       cachedLeftImage: cachedLeft.toDataURL(),
       expectedLeftImage: expectedLeft.toDataURL(),
+      invalidatedLeftImage: invalidatedLeft.toDataURL(),
+      expectedWidenedLeftImage: expectedWidenedLeft.toDataURL(),
       spotCached,
       spotPlain,
       cachedLeftRed: countColor(cachedLeft, isRed),
@@ -259,6 +284,7 @@ test('single-side book rendering matches full rendering and cached rendering pai
   assert.equal(result.leftOnlyLength, 2);
   assert.deepEqual(result.spotCached, result.spotPlain);
   assert.equal(result.cachedLeftImage, result.expectedLeftImage);
+  assert.equal(result.invalidatedLeftImage, result.expectedWidenedLeftImage);
   assert.equal(result.cachedLeftRed, 0);
   assert.equal(result.cachedLeftBlue, 0);
   assert.equal(result.cachedCreations, 1);
@@ -328,6 +354,28 @@ test('editor slider and side switching reuse cached pages and saving keeps both 
   const leftAgain = await countImageColors(page, '.result-stage canvas');
   assert.ok(leftAgain.red > 200);
   assert.equal(leftAgain.blue, 0);
+
+  await waitForPreviewRender(page, async () => {
+    await resetCreations();
+    await dialog.getByLabel('책등 위치').evaluate((el) => {
+      el.value = '35';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.value = '75';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+  assert.equal(await readCreations(), 1);
+  const leftRapidLatest = await countImageColors(page, '.result-stage canvas');
+  assert.ok(leftRapidLatest.red > 200);
+  assert.ok(leftRapidLatest.blue > 100);
+
+  await waitForPreviewRender(page, async () => {
+    await resetCreations();
+    await dialog.getByLabel('책등 위치').evaluate((el) => {
+      el.value = '50';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
 
   await resetCreations();
   await dialog.getByRole('button', { name: '보정 저장' }).click();
