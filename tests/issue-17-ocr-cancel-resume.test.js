@@ -438,3 +438,87 @@ test('E2E: cancel mid-run, unresponsive timeout, partial apply, and resume witho
     assert.deepEqual(errors, []);
   });
 });
+
+test('unit: kor+eng 모델 로드 중 한 요청이 실패하면 나머지 readAsset signal을 즉시 중단한다', async (t) => {
+  const { recognizePages, releaseOcrWorker } = await loadBuiltOutputModule(t);
+  const originalFetch = globalThis.fetch;
+  const signals = new Map();
+  globalThis.fetch = async (url, options = {}) => {
+    const key = String(url);
+    signals.set(key, options.signal);
+    if (key.includes('kor')) {
+      throw new Error('kor model fetch failed');
+    }
+    return new Promise((_, reject) => {
+      options.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Aborted', 'AbortError'));
+      }, { once: true });
+    });
+  };
+  try {
+    await assert.rejects(
+      () => recognizePages([new Blob(['a'], { type: 'image/png' })], 'kor+eng', () => {}),
+      /한국어 인식 모델 파일을 불러올 수 없습니다/,
+    );
+    const engEntry = [...signals.entries()].find(([url]) => url.includes('eng'));
+    assert.ok(engEntry, 'eng model fetch가 시작되어야 합니다');
+    assert.equal(engEntry[1]?.aborted, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    releaseOcrWorker?.();
+  }
+});
+
+test('E2E: 인식 완료 후 저장 실패 시 저장 실패로 분류하고 재적용으로 완료한다', { timeout: 90_000 }, async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'skunk-issue-17-save-err-'));
+  const outDir = join(work, 'site');
+  let server;
+  let browser;
+  t.after(async () => {
+    if (browser) await browser.close();
+    if (server) await new Promise((resolve) => server.httpServer.close(resolve));
+    await rm(work, { recursive: true, force: true });
+  });
+  await build({
+    build: { outDir, emptyOutDir: true },
+    logLevel: 'silent',
+  });
+  server = await preview({
+    preview: { host: '127.0.0.1', port: 0, strictPort: false },
+    build: { outDir },
+    logLevel: 'silent',
+  });
+  const addr = server.httpServer.address();
+  const origin = `http://127.0.0.1:${addr.port}`;
+  browser = await chromium.launch();
+  const fixtures = (await createPageFixtures(browser)).slice(0, 2);
+  const { page, errors } = await setupControlledOcrPage(browser, origin, t);
+  await importFixtures(page, fixtures);
+  await page.evaluate(() => {
+    window.__saveControl = { failNext: true };
+    const originalPut = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      if (value?.pages && window.__saveControl.failNext) {
+        window.__saveControl.failNext = false;
+        throw new DOMException('save failed', 'UnknownError');
+      }
+      return originalPut.call(this, value, ...rest);
+    };
+  });
+
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('범위').selectOption('all');
+  await dialog.getByRole('button', { name: '문자 인식 시작' }).click();
+
+  await dialog.getByText('인식은 완료했지만 저장하지 못했어요. 완료한 결과를 적용하거나 다시 저장해 주세요.').waitFor();
+  await dialog.getByText('총 2장 중 1~2페이지 인식 완료, 저장 실패').waitFor();
+  assert.equal(await dialog.getByRole('button', { name: /이어서 인식/ }).isVisible(), false);
+  const applyButton = dialog.getByRole('button', { name: '완료한 2장 적용' });
+  assert.equal(await applyButton.isVisible(), true);
+
+  await applyButton.click();
+  await dialog.getByText('문자 인식을 완료했어요.').waitFor();
+  assert.equal(await dialog.getByLabel('현재 페이지 텍스트').inputValue(), '인식 결과 2');
+  assert.deepEqual(errors, []);
+});

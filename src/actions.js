@@ -330,6 +330,10 @@ export function openRecognition({ doc, page, save, onSaved }) {
     const failedNumber = pendingSession.failedPageId ? docIndexById.get(pendingSession.failedPageId) : null;
     if (pendingSession.outcome === 'applied') {
       recoverySummary.textContent = `${completedRange} 결과를 적용했어요. 남은 ${remainingPages.length}장을 이어서 인식할 수 있어요.`;
+    } else if (pendingSession.outcome === 'save-error') {
+      recoverySummary.textContent = remainingPages.length === 0
+        ? `총 ${pendingSession.pages.length}장 중 ${completedRange} 인식 완료, 저장 실패`
+        : `총 ${pendingSession.pages.length}장 중 ${completedRange} 완료, 결과 저장 실패`;
     } else if (pendingSession.outcome === 'aborted') {
       recoverySummary.textContent = `총 ${pendingSession.pages.length}장 중 ${completedRange} 완료, ${failedNumber ? `${failedNumber}페이지에서 ` : ''}중단됨`;
     } else {
@@ -502,6 +506,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
     progress.value = completedBefore / totalSessionPages;
     status.textContent = completedBefore > 0 ? '남은 페이지 문자를 인식하는 중…' : '문자 인식기를 여는 중…';
     let completedInRun = 0;
+    let recognitionCompleted = false;
     try {
       const { recognizePages } = await import('./output.js');
       if (controller.signal.aborted) throw new DOMException('문자 인식을 중단했어요.', 'AbortError');
@@ -522,22 +527,33 @@ export function openRecognition({ doc, page, save, onSaved }) {
         },
         { signal: controller.signal },
       );
+      if (controller.signal.aborted) throw new DOMException('문자 인식을 중단했어요.', 'AbortError');
       if (!dialog.open) return;
+      recognitionCompleted = true;
+      activeController = null;
+      sync(true);
+      status.textContent = '인식 결과를 저장하는 중…';
       const unappliedPages = session.pages.filter((item) => !session.appliedIds.has(item.id));
       const summary = await commitOcrResults(unappliedPages, session.resultsByPageId);
       pendingSession = null;
       status.textContent = completionMessage(session, summary);
     } catch (error) {
       if (!dialog.open) return;
-      const aborted = error?.name === 'AbortError' || controller.signal.aborted;
-      const failedTarget = remainingPages[completedInRun] ?? remainingPages[0];
-      session.failedPageId = failedTarget?.id ?? null;
-      session.outcome = aborted ? 'aborted' : 'error';
-      if (session.resultsByPageId.size === 0) {
-        pendingSession = null;
-        status.textContent = failureMessageWithoutCompleted(session, failedTarget, aborted, error);
+      if (recognitionCompleted) {
+        session.failedPageId = null;
+        session.outcome = 'save-error';
+        status.textContent = '인식은 완료했지만 저장하지 못했어요. 완료한 결과를 적용하거나 다시 저장해 주세요.';
       } else {
-        status.textContent = failureMessageWithCompleted(session, failedTarget, aborted, error);
+        const aborted = error?.name === 'AbortError' || controller.signal.aborted;
+        const failedTarget = remainingPages[completedInRun] ?? remainingPages[0];
+        session.failedPageId = failedTarget?.id ?? null;
+        session.outcome = aborted ? 'aborted' : 'error';
+        if (session.resultsByPageId.size === 0) {
+          pendingSession = null;
+          status.textContent = failureMessageWithoutCompleted(session, failedTarget, aborted, error);
+        } else {
+          status.textContent = failureMessageWithCompleted(session, failedTarget, aborted, error);
+        }
       }
     } finally {
       const focusCancel = document.activeElement === cancelOcrButton || document.activeElement === document.body;
@@ -611,13 +627,20 @@ export function openRecognition({ doc, page, save, onSaved }) {
       for (const item of unappliedPages) session.appliedIds.add(item.id);
       session.keptEmptyCount += summary.keptEmptyCount;
       session.replacedEditedCount += summary.replacedEditedCount;
-      session.outcome = 'applied';
       const remainingCount = session.pages.filter((item) => !session.resultsByPageId.has(item.id)).length;
-      const appliedRange = formatPageRanges(unappliedPages.map((item) => docIndexById.get(item.id)).filter(Boolean));
-      status.textContent = summary.keptEmptyCount > 0
-        ? `완료한 ${appliedRange} 결과를 적용했어요. 글자가 없는 페이지의 교정 텍스트는 유지했고, 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`
-        : `완료한 ${appliedRange} 결과를 적용했어요. 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`;
+      if (remainingCount === 0) {
+        pendingSession = null;
+        status.textContent = completionMessage(session, summary);
+      } else {
+        session.outcome = 'applied';
+        const appliedRange = formatPageRanges(unappliedPages.map((item) => docIndexById.get(item.id)).filter(Boolean));
+        status.textContent = summary.keptEmptyCount > 0
+          ? `완료한 ${appliedRange} 결과를 적용했어요. 글자가 없는 페이지의 교정 텍스트는 유지했고, 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`
+          : `완료한 ${appliedRange} 결과를 적용했어요. 남은 ${remainingCount}장을 이어서 인식할 수 있어요.`;
+      }
     } catch (error) {
+      session.failedPageId = null;
+      session.outcome = 'save-error';
       status.textContent = message(error, '완료한 결과를 저장하지 못했어요.');
     } finally {
       syncRecoveryPanel();

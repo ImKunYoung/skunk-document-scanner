@@ -145,10 +145,24 @@ export async function recognizePages(images, language, onProgress, onPageOrOptio
     reused = true;
   } else {
     releaseOcrWorker();
-    const langs = await Promise.all(language.split('+').map(async (code) => ({
-      code,
-      data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', signal)),
-    })));
+    const assetController = new AbortController();
+    const onAbort = () => assetController.abort();
+    if (signal) {
+      if (signal.aborted) assetController.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    let langs;
+    try {
+      langs = await Promise.all(language.split('+').map(async (code) => ({
+        code,
+        data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', assetController.signal)),
+      })));
+    } catch (error) {
+      assetController.abort();
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
     if (signal?.aborted) throw ocrAbortError();
     worker = createOcrWorker();
     try {
