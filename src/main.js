@@ -27,6 +27,7 @@ let query = '';
 let sort = 'newest';
 const legacyOcrPages = new Map();
 const legacyLoads = new Map();
+const expandedSearchDocs = new Set();
 let reordering = false;
 let pendingEditor;
 let historyPop = false;
@@ -114,7 +115,7 @@ function refreshResults() {
   visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
     sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
   app.querySelector('#doc-count').textContent = `${visible.length}개`;
-  media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL); });
+  media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL, expandedSearchDocs); });
 }
 
 function selectedPage(doc) {
@@ -445,10 +446,21 @@ app.addEventListener('click', async (event) => {
       }
       case 'clear-search': {
         query = '';
+        expandedSearchDocs.clear();
         const input = app.querySelector('#document-search');
         input.value = '';
         refreshResults();
         input.focus();
+        break;
+      }
+      case 'toggle-search-hits': {
+        const docId = button.dataset.id;
+        if (!docId) break;
+        if (expandedSearchDocs.has(docId)) expandedSearchDocs.delete(docId);
+        else expandedSearchDocs.add(docId);
+        refreshResults();
+        const toggled = app.querySelector(`button[data-action="toggle-search-hits"][data-id="${CSS.escape(docId)}"]`);
+        toggled?.focus();
         break;
       }
       case 'zoom-in': setPageZoom(nextZoom(pageZoom.scale, 1)); break;
@@ -516,6 +528,7 @@ app.addEventListener('click', async (event) => {
 app.addEventListener('input', (event) => {
   if (event.target.id === 'document-search') {
     query = event.target.value;
+    expandedSearchDocs.clear();
     refreshResults();
   }
 });
