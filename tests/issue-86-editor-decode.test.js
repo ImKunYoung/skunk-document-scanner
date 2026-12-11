@@ -230,6 +230,19 @@ test('decodePlan plans resize-only bounded to source limits only when allowOvers
   assert.deepEqual(decodePlan(untrustedWebp, { allowOversizedResize: true }), { mode: 'refuse' });
 });
 
+test('decodePlan resize outputs stay within the pixel budget after rounding', () => {
+  for (const [width, height] of [[5037, 10000], [5000, 5000], [8000, 6000], [16384, 3072]]) {
+    for (const allowOversizedResize of [false, true]) {
+      const plan = decodePlan({ width, height, orientation: 1 }, { allowOversizedResize });
+      if (plan.mode !== 'resize' && plan.mode !== 'resize-only') continue;
+      assert.ok(plan.width >= 1);
+      assert.ok(plan.height >= 1);
+      assert.ok(Math.max(plan.width, plan.height) <= MAX_SIDE);
+      assert.ok(plan.width * plan.height <= MAX_PIXELS);
+    }
+  }
+});
+
 test('decodeImage with allowOversizedResize succeeds only via bounded createImageBitmap resize', async () => {
   const blob = fakeBlob(jpeg(20000, 10000, 6));
   const bitmap = fakeBitmap(2048, 4096);

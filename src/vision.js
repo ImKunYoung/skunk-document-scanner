@@ -26,7 +26,22 @@ function dimensions(source) {
 
 function fit(width, height, maxSide, maxPixels = Infinity) {
   const scale = Math.min(1, maxSide / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
-  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+  const fittedWidth = Math.max(1, Math.round(width * scale));
+  const fittedHeight = Math.max(1, Math.round(height * scale));
+  if (fittedWidth * fittedHeight <= maxPixels) return [fittedWidth, fittedHeight];
+  const shrink = Math.sqrt(maxPixels / (fittedWidth * fittedHeight));
+  let shrunkWidth = Math.max(1, Math.floor(fittedWidth * shrink));
+  let shrunkHeight = Math.max(1, Math.floor(fittedHeight * shrink));
+  const aspectRatio = width / height;
+  while (shrunkWidth * shrunkHeight > maxPixels) {
+    if (shrunkWidth === 1 && shrunkHeight === 1) break;
+    const reduceWidth = shrunkWidth === 1 ? false
+      : shrunkHeight === 1 ? true
+        : Math.abs((shrunkWidth - 1) / shrunkHeight - aspectRatio) <= Math.abs(shrunkWidth / (shrunkHeight - 1) - aspectRatio);
+    if (reduceWidth) shrunkWidth -= 1;
+    else shrunkHeight -= 1;
+  }
+  return [shrunkWidth, shrunkHeight];
 }
 
 function makeCanvas(width, height) {
