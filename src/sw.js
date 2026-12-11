@@ -144,30 +144,30 @@ self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const parsed = new URL(request.url);
-  const url = request.url.split('#')[0];
+  const bareUrl = request.url.split('#')[0].split('?')[0];
   const isEntry = request.mode === 'navigate'
     && parsed.origin === scopeUrl.origin
     && (parsed.pathname === scopeUrl.pathname || parsed.pathname === entryUrl.pathname);
-  if (!isEntry && !urls.has(url) && !optionalUrls.has(url)) return;
+  if (!isEntry && !urls.has(bareUrl) && !optionalUrls.has(bareUrl)) return;
   event.respondWith((async () => {
-    if (!isEntry && optionalUrls.has(url)) {
+    if (!isEntry && optionalUrls.has(bareUrl)) {
       const optionalCache = await caches.open(optionalCacheName);
-      const cached = await cacheMatch(optionalCache, url);
-      if (cached && await hasExpectedHash(cached, expectedHashValues(url))) return cached;
-      if (cached && typeof optionalCache.delete === 'function') await optionalCache.delete(url);
-      const existing = await findVerifiedOptional(url);
+      const cached = await cacheMatch(optionalCache, bareUrl);
+      if (cached && await hasExpectedHash(cached, expectedHashValues(bareUrl))) return cached;
+      if (cached && typeof optionalCache.delete === 'function') await optionalCache.delete(bareUrl);
+      const existing = await findVerifiedOptional(bareUrl);
       if (existing) {
-        await cachePut(optionalCache, url, existing);
+        await cachePut(optionalCache, bareUrl, existing);
         return existing;
       }
       const response = await fetch(request);
       if (!response.ok) return response;
-      if (!await hasExpectedHash(response, expectedHashValues(url))) throw new Error(`Integrity mismatch for ${url}`);
-      await cachePut(optionalCache, url, response);
+      if (!await hasExpectedHash(response, expectedHashValues(bareUrl))) throw new Error(`Integrity mismatch for ${bareUrl}`);
+      await cachePut(optionalCache, bareUrl, response);
       return response;
     }
     const cache = await caches.open(cacheName);
-    return (await cache.match(isEntry ? entry : url)) ?? fetch(request);
+    return (await cache.match(isEntry ? entry : bareUrl)) ?? fetch(request);
   })());
 });
 
