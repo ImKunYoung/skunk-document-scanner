@@ -343,6 +343,9 @@ export default defineConfig({
         const files = allFiles.filter((file) => !optionalFiles.includes(file));
         const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], 'pdf-searchable': [] };
         for (const file of optionalFiles) for (const group of optionalGroupsFor(file)) optionalGroups[group].push(file);
+        for (const [group, members] of Object.entries(optionalGroups)) {
+          if (!members.length) throw new Error(`Optional resource group "${group}" is empty`);
+        }
         const hashes = {};
         const decodedHashes = {};
         for (const file of allFiles) {

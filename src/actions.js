@@ -55,18 +55,53 @@ export function describePdfResourceStatus(state, online = typeof navigator === '
   return hasSearchableText ? status : `${status} 이 문서에는 아직 인식된 텍스트가 없어요.`;
 }
 
+function expectedServiceWorkerScope() {
+  if (typeof document === 'undefined' || typeof document.baseURI !== 'string' || !document.baseURI) return '';
+  try {
+    return new URL('./', new URL('./sw.js', document.baseURI)).href;
+  } catch {
+    return '';
+  }
+}
+
+function registrationMatchesScope(registration, expectedScope) {
+  if (!expectedScope) return true;
+  if (typeof registration?.scope !== 'string' || !registration.scope) return false;
+  try {
+    return new URL(registration.scope).href === expectedScope;
+  } catch {
+    return false;
+  }
+}
+
 async function optionalResourceWorker() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
   const workerFrom = (registration) => registration?.active ?? registration?.waiting ?? registration?.installing ?? null;
+  const expectedScope = expectedServiceWorkerScope();
   if (typeof navigator.serviceWorker.getRegistrations === 'function') {
     for (const registration of await navigator.serviceWorker.getRegistrations()) {
+      if (!registrationMatchesScope(registration, expectedScope)) continue;
       const worker = workerFrom(registration);
       if (worker) return worker;
     }
   }
-  if (typeof navigator.serviceWorker.getRegistration === 'function') return workerFrom(await navigator.serviceWorker.getRegistration());
+  if (typeof navigator.serviceWorker.getRegistration === 'function') {
+    return workerFrom(await navigator.serviceWorker.getRegistration(expectedScope || undefined));
+  }
   return null;
+}
+
+function focusOptionalResourceStatus(status, source) {
+  if (!status || typeof document === 'undefined' || document.activeElement !== source) return false;
+  status.focus({ preventScroll: true });
+  return true;
+}
+
+function restoreOptionalResourceFocus(owned, status, target) {
+  if (!owned || !target || typeof document === 'undefined') return;
+  if (document.activeElement !== status && document.activeElement !== document.body) return;
+  target.focus({ preventScroll: true });
 }
 
 function requestOptionalResources(type, groups, onProgress) {
@@ -89,7 +124,7 @@ function requestOptionalResources(type, groups, onProgress) {
       };
       const armTimer = (milliseconds) => {
         clearTimeout(timer);
-        timer = setTimeout(() => finish({ state: 'unavailable' }), milliseconds);
+        timer = setTimeout(() => finish({ state: 'error' }), milliseconds);
       };
       armTimer(type === 'skunk:prepare-optional-resources' ? 30_000 : 5_000);
       channel.port1.onmessage = ({ data }) => {
@@ -130,7 +165,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
         <label class="field">범위<select name="scope"><option value="current">현재 페이지</option>${doc.pages.length > 1 ? '<option value="all">모든 페이지 (다시 인식)</option>' : ''}</select></label>
       </div>
       <section class="resource-panel" aria-label="인식 모델 오프라인 준비">
-        <p aria-live="polite" data-ocr-resource-status>인식 모델의 오프라인 준비 상태를 확인하는 중이에요…</p>
+        <p aria-live="polite" tabindex="-1" data-ocr-resource-status>인식 모델의 오프라인 준비 상태를 확인하는 중이에요…</p>
         <button type="button" class="button secondary" data-prepare-ocr hidden>${icon('download')}선택한 언어 모델 오프라인으로 준비</button>
       </section>
       <button type="submit" class="button primary">${icon('text')}문자 인식 시작</button>
@@ -229,6 +264,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
     if (dialog.hasAttribute('aria-busy') || ocrResourceState === 'preparing') return;
     const request = ++ocrResourceRequest;
     const groups = ocrResourceGroups(form.elements.language.value);
+    const ownedFocus = focusOptionalResourceStatus(ocrResourceStatus, prepareOcrButton);
     ocrResourceState = 'preparing';
     applyOcrResourceState();
     const result = await prepareOptionalResources(groups, (progressData) => {
@@ -238,6 +274,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
     ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     sync();
     if (ocrResourceState === 'ready') submitButton.focus();
+    else if (ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
   });
 
   function clearConfirm() {
@@ -558,7 +595,7 @@ export function openExport(doc) {
         <button type="button" class="format-row" data-format="txt" ${summary.recognized ? '' : 'disabled'}><span class="format-icon txt">TXT</span><span><strong>텍스트 파일</strong><small>${summary.txt}</small></span>${icon('chevron')}</button>
       </div>
       <section class="resource-panel" aria-label="검색 가능한 PDF 오프라인 준비">
-        <p aria-live="polite" data-pdf-resource-status>검색 가능한 PDF 글꼴의 오프라인 준비 상태를 확인하는 중이에요…</p>
+        <p aria-live="polite" tabindex="-1" data-pdf-resource-status>검색 가능한 PDF 글꼴의 오프라인 준비 상태를 확인하는 중이에요…</p>
         <button type="button" class="button secondary" data-prepare-pdf hidden>${icon('download')}검색 가능한 PDF 오프라인으로 준비</button>
       </section>
       <p class="inline-message" role="status"></p>
@@ -606,6 +643,7 @@ export function openExport(doc) {
   preparePdfButton.addEventListener('click', async () => {
     if (dialog.hasAttribute('aria-busy') || pdfResourceState === 'preparing') return;
     const request = ++pdfResourceRequest;
+    const ownedFocus = focusOptionalResourceStatus(pdfResourceStatus, preparePdfButton);
     pdfResourceState = 'preparing';
     applyPdfResourceState();
     const result = await prepareOptionalResources(['pdf-searchable'], (progressData) => {
@@ -615,6 +653,7 @@ export function openExport(doc) {
     pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     applyPdfResourceState();
     if (pdfResourceState === 'ready') formats[0]?.focus();
+    else if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
   });
 
   void refreshPdfResourceStatus();

@@ -1,9 +1,9 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
-import { describeOcrResourceStatus, describePdfResourceStatus, ocrResourceGroups } from '../src/actions.js';
+import { describeOcrResourceStatus, describePdfResourceStatus, ocrResourceGroups, prepareOptionalResources, queryOptionalResources } from '../src/actions.js';
 
 const scope = 'https://example.com/app/';
 const swSource = readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8');
@@ -38,7 +38,7 @@ function makeRelease(revision, coreContents, optionalContents, groups, decodedHa
   };
 }
 
-function createOptionalEnv(release, fetchImpl, store = new Map()) {
+function createOptionalEnv(release, fetchImpl, store = new Map(), cryptoImpl = globalThis.crypto) {
   const listeners = new Map();
   const caches = {
     async open(name) {
@@ -93,7 +93,7 @@ function createOptionalEnv(release, fetchImpl, store = new Map()) {
     Promise,
     Error,
     Uint8Array,
-    crypto: globalThis.crypto,
+    crypto: cryptoImpl,
   });
   return {
     store,
@@ -321,4 +321,166 @@ test('service worker accepts decoded traineddata bytes when the host applies gzi
   assert.equal(prepared.at(-1).state, 'ready');
   const response = await env.fetchUrl(`${scope}assets/kor.traineddata-test.gz`);
   assert.equal(await response.text(), 'kor-model-raw');
+});
+
+const appScope = 'https://example.com/app/';
+
+function replyingWorker(label, calls, reply) {
+  return {
+    postMessage(_message, transfer) {
+      calls.push(label);
+      transfer[0].postMessage(reply);
+    },
+  };
+}
+
+async function withPageNavigator(serviceWorker, run) {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: { baseURI: `${appScope}index.html` }, configurable: true, writable: true });
+  try {
+    return await run();
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+    else delete globalThis.document;
+  }
+}
+
+async function flushMicrotasks() {
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('optional resource client keeps timeouts retryable and selects the page scope', async () => {
+  const calls = [];
+  const readyReply = { type: 'skunk:optional-resources-status', state: 'ready' };
+  const right = replyingWorker('right', calls, readyReply);
+  const wrong = replyingWorker('wrong', calls, readyReply);
+
+  await withPageNavigator({
+    controller: null,
+    getRegistrations: async () => [
+      { scope: 'https://example.com/other/', active: wrong },
+      { scope: appScope, active: right },
+    ],
+    getRegistration: async () => { throw new Error('matching registration should be selected directly'); },
+  }, async () => {
+    assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'ready');
+    assert.deepEqual(calls, ['right']);
+  });
+
+  calls.length = 0;
+  let requestedScope;
+  await withPageNavigator({
+    controller: null,
+    getRegistrations: async () => [{ scope: 'https://example.com/other/', active: wrong }],
+    getRegistration: async (scope) => {
+      requestedScope = scope;
+      return { active: right };
+    },
+  }, async () => {
+    assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'ready');
+    assert.equal(requestedScope, appScope);
+    assert.deepEqual(calls, ['right']);
+  });
+
+  calls.length = 0;
+  await withPageNavigator({
+    controller: right,
+    getRegistrations: async () => {
+      calls.push('listed');
+      return [{ scope: 'https://example.com/other/', active: wrong }];
+    },
+    getRegistration: async () => { throw new Error('controller should be used'); },
+  }, async () => {
+    assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'ready');
+    assert.deepEqual(calls, ['right']);
+  });
+
+  await withPageNavigator({
+    controller: null,
+    getRegistrations: async () => [],
+    getRegistration: async () => null,
+  }, async () => {
+    assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'unavailable');
+  });
+
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await withPageNavigator({
+      controller: null,
+      getRegistrations: async () => [{ scope: appScope, active: { postMessage() {} } }],
+      getRegistration: async () => null,
+    }, async () => {
+      const preparing = prepareOptionalResources(['ocr-kor']);
+      await flushMicrotasks();
+      mock.timers.tick(29_999);
+      let settled = false;
+      preparing.then((value) => { settled = value; });
+      await flushMicrotasks();
+      assert.equal(settled, false);
+      mock.timers.tick(1);
+      assert.equal((await preparing).state, 'error');
+
+      const status = queryOptionalResources(['ocr-kor']);
+      await flushMicrotasks();
+      mock.timers.tick(4_999);
+      settled = false;
+      status.then((value) => { settled = value; });
+      await flushMicrotasks();
+      assert.equal(settled, false);
+      mock.timers.tick(1);
+      assert.equal((await status).state, 'error');
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('install copies a verified optional file from an older revision precache', async () => {
+  const release = makeRelease('rev-new', {
+    'index.html': '<html>new</html>',
+    'assets/index-new.js': 'js-new',
+  }, optionalContents, optionalGroups);
+  const korUrl = `${scope}assets/kor.traineddata-test.gz`;
+  const store = new Map([
+    [`skunk-scan:${scope}:rev-old`, new Map([[korUrl, new Response(optionalContents['assets/kor.traineddata-test.gz'])]])],
+  ]);
+  const requests = [];
+  const env = createOptionalEnv(release, countingFetch(release, requests), store);
+  await env.dispatch('install');
+  const copied = store.get(`skunk-scan:${scope}:optional`)?.get(korUrl);
+  assert.equal(await copied.text(), optionalContents['assets/kor.traineddata-test.gz']);
+  assert.equal(requests.some((url) => url === korUrl), false);
+});
+
+test('optional files without a verifiable hash are not reused or cached', async () => {
+  const release = makeRelease('rev-hashless', {
+    'index.html': '<html>h</html>',
+    'assets/index-h.js': 'js-h',
+  }, { 'assets/GowunDodum-test.ttf': 'pdf-font' }, { 'pdf-searchable': ['assets/GowunDodum-test.ttf'] });
+  delete release.hashes['assets/GowunDodum-test.ttf'];
+  const fontUrl = `${scope}assets/GowunDodum-test.ttf`;
+  const store = new Map([
+    [`skunk-scan:${scope}:rev-old`, new Map([[fontUrl, new Response('pdf-font')]])],
+  ]);
+  const requests = [];
+  const env = createOptionalEnv(release, countingFetch(release, requests), store);
+  await env.dispatch('install');
+  const optionalCacheName = `skunk-scan:${scope}:optional`;
+  assert.equal(store.get(optionalCacheName)?.has(fontUrl) ?? false, false);
+  const prepared = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['pdf-searchable'] });
+  assert.equal(prepared.at(-1).state, 'error');
+  assert.equal(store.get(optionalCacheName)?.has(fontUrl) ?? false, false);
+});
+
+test('optional preparation fails closed when subtle crypto is unavailable', async () => {
+  const release = makeRelease('rev-nosubtle', {
+    'index.html': '<html>n</html>',
+  }, { 'assets/GowunDodum-test.ttf': 'pdf-font' }, { 'pdf-searchable': ['assets/GowunDodum-test.ttf'] });
+  const env = createOptionalEnv(release, countingFetch(release, []), new Map(), {});
+  const prepared = await env.sendMessage({ type: 'skunk:prepare-optional-resources', groups: ['pdf-searchable'] });
+  assert.equal(prepared.at(-1).state, 'error');
+  assert.equal(env.store.get(`skunk-scan:${scope}:optional`)?.size ?? 0, 0);
 });

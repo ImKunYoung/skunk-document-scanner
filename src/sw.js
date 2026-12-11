@@ -27,8 +27,8 @@ async function sha256Hex(buffer) {
 
 async function hasExpectedHash(response, expected) {
   const expectedValues = (Array.isArray(expected) ? expected : [expected]).filter(Boolean);
-  if (!expectedValues.length || !response || typeof response.clone !== 'function' || typeof response.arrayBuffer !== 'function') return true;
-  if (!globalThis.crypto?.subtle) return true;
+  if (!expectedValues.length || !response || typeof response.clone !== 'function' || typeof response.arrayBuffer !== 'function') return false;
+  if (!globalThis.crypto?.subtle) return false;
   const actual = await sha256Hex(await response.clone().arrayBuffer());
   return expectedValues.includes(actual);
 }
