@@ -1239,7 +1239,48 @@ function resolveSpot(geometry, inverse, split, side, curve, turns, spreadTurns, 
   return { x: pos.x, y: pos.y, radius };
 }
 
-export function erasureToSource(source, settings, side, spot) {
+export function createRenderCache() {
+  return { source: null, spread: null, curves: new Map() };
+}
+
+function resolveRenderCache(option) {
+  if (!option || typeof option !== 'object') return undefined;
+  return option.curves instanceof Map ? option : option.cache;
+}
+
+function spreadForRender(cache, source, geometry, sourceLimit, width, height, spreadTurns) {
+  const key = JSON.stringify([geometry.matrix, geometry.roi, geometry.width, geometry.height, geometry.sourceWidth, geometry.sourceHeight, sourceLimit, width, height, spreadTurns]);
+  if (cache) {
+    cache.curves ??= new Map();
+    if (cache.source !== source) {
+      cache.source = source;
+      cache.spread = null;
+      cache.curves.clear();
+    }
+    if (cache.spread?.key === key) return { key, image: cache.spread.image };
+  }
+  const input = readSource(source, geometry, sourceLimit);
+  const image = rotateImageData(rectify(input, geometry.matrix, width, height), spreadTurns);
+  if (cache) cache.spread = { key, image };
+  return { key, image };
+}
+
+function curvatureForRender(cache, spreadKey, spread, left, right) {
+  if (!cache) return pageCurvature(spread, left, right);
+  const key = `${spreadKey}|${left}|${right}`;
+  if (cache.curves.has(key)) return cache.curves.get(key);
+  const curve = pageCurvature(spread, left, right);
+  cache.curves.set(key, curve);
+  if (cache.curves.size > 24) {
+    for (const oldest of cache.curves.keys()) {
+      cache.curves.delete(oldest);
+      break;
+    }
+  }
+  return curve;
+}
+
+export function erasureToSource(source, settings, side, spot, option) {
   const geometry = cropGeometry(source, settings.corners);
   const turns = settings.turns ?? 0;
   const book = settings.mode === 'book';
@@ -1268,9 +1309,9 @@ export function erasureToSource(source, settings, side, spot) {
     const left = side === 0 ? 0 : seam;
     const right = side === 0 ? seam : orientedWidth;
     if (settings.straighten) {
-      const input = readSource(source, geometry, sourceLimit);
-      const spread = rotateImageData(rectify(input, geometry.matrix, width, height), spreadTurns);
-      curve = pageCurvature(spread, left, right);
+      const renderCache = resolveRenderCache(option);
+      const spread = spreadForRender(renderCache, source, geometry, sourceLimit, width, height, spreadTurns);
+      curve = curvatureForRender(renderCache, spread.key, spread.image, left, right);
     }
     split = seam / orientedWidth;
     [preW, preH] = fit(right - left, orientedHeight, pageLimit);
@@ -1378,15 +1419,17 @@ function finishPage(raster, settings, side, resolve) {
   return canvas;
 }
 
-export function renderPages(source, settings, maxSide = 2048) {
+export function renderPages(source, settings, maxSide = 2048, option) {
+  const onlySide = typeof option === 'number' ? option : option?.onlySide;
+  const renderCache = resolveRenderCache(option);
   const geometry = cropGeometry(source, settings.corners);
   const inverse = invertMatrix(geometry.matrix);
   const turns = settings.turns ?? 0;
   const pageLimit = clamp(Number.isFinite(maxSide) ? maxSide : 2048, 1, MAX_PAGE_SIDE);
   const book = settings.mode === 'book';
   const sourceLimit = Math.min(MAX_SOURCE_SIDE, Math.max(ANALYSIS_SIDE, pageLimit * (book ? 2 : 1.5)));
-  const input = readSource(source, geometry, sourceLimit);
   if (!book) {
+    const input = readSource(source, geometry, sourceLimit);
     const [width, height] = fit(geometry.width, geometry.height, pageLimit, MAX_PIXELS);
     const raster = rectify(input, geometry.matrix, width, height, turns);
     return [finishPage(raster, settings, 0, (spot) => resolveSpot(geometry, inverse, null, 0, null, turns, 0, raster.width, raster.height, spot))];
@@ -1396,8 +1439,8 @@ export function renderPages(source, settings, maxSide = 2048) {
   const width = Math.max(2, Math.round(geometry.width * scale));
   const height = Math.max(1, Math.round(geometry.height * scale));
   const spreadTurns = quarterTurns(settings.spreadTurns);
-  const spread = rotateImageData(rectify(input, geometry.matrix, width, height), spreadTurns);
-  const orientedWidth = spread.width;
+  const spread = spreadForRender(renderCache, source, geometry, sourceLimit, width, height, spreadTurns);
+  const orientedWidth = spread.image.width;
   const split = settings.split ?? spreadGutter(source, geometry, spreadTurns);
   const seam = Math.round(split * orientedWidth);
   if (!Number.isFinite(split) || split <= 0 || split >= 1 || seam < 1 || seam >= orientedWidth ||
@@ -1405,13 +1448,13 @@ export function renderPages(source, settings, maxSide = 2048) {
     throw new Error('책의 양쪽 페이지가 보이도록 가운데 접힌 위치를 조정해 주세요.');
   }
   const actualSplit = seam / orientedWidth;
-  const pages = [];
-  for (let side = 0; side < 2; side++) {
+  const pages = new Array(2);
+  for (const side of onlySide === 0 || onlySide === 1 ? [onlySide] : [0, 1]) {
     const left = side === 0 ? 0 : seam;
     const right = side === 0 ? seam : orientedWidth;
-    const curve = settings.straighten ? pageCurvature(spread, left, right) : null;
-    const raster = bookPage(spread, left, right, pageLimit, turns, curve);
-    pages.push(finishPage(raster, settings, side, (spot) => resolveSpot(geometry, inverse, actualSplit, side, curve, turns, spreadTurns, raster.width, raster.height, spot)));
+    const curve = settings.straighten ? curvatureForRender(renderCache, spread.key, spread.image, left, right) : null;
+    const raster = bookPage(spread.image, left, right, pageLimit, turns, curve);
+    pages[side] = finishPage(raster, settings, side, (spot) => resolveSpot(geometry, inverse, actualSplit, side, curve, turns, spreadTurns, raster.width, raster.height, spot));
   }
   return pages;
 }

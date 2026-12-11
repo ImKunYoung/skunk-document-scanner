@@ -1,4 +1,4 @@
-import { decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
+import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
@@ -30,6 +30,8 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
   let autoSplit;
+  const renderCache = createRenderCache();
+  let previewGeneration = 0;
 
   const dialog = openDialog('editor-dialog', `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -120,7 +122,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
 
   const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
   const effectiveSettings = () => (book && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
-  const renderEditedPages = (maxSide) => renderPages(pixels, effectiveSettings(), maxSide);
+  const renderEditedPages = (maxSide, onlySide) => renderPages(pixels, effectiveSettings(), maxSide, { onlySide, cache: renderCache });
   let legacyChecked = false;
   function upgradeLegacyErasures() {
     if (legacyChecked) return;
@@ -247,7 +249,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
         y: eraserPos.y,
         radius: radius.valueAsNumber / 100,
       };
-      settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot));
+      settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot, renderCache));
       refresh();
       announce(`가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}% 위치를 지웠습니다.`);
     } catch (error) {
@@ -267,17 +269,18 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   function refresh() {
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
+    const generation = ++previewGeneration;
     drawOutline();
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
     if (!wasShowingCurrent) syncEraserTarget(false);
     frame = requestAnimationFrame(() => {
-      if (working) return;
+      if (working || generation !== previewGeneration) return;
       try {
         if (splitInput) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
-          const previews = renderEditedPages(650);
+          const previews = renderEditedPages(650, activeSide);
           const oldCanvas = resultSheet.querySelector('canvas');
           if (oldCanvas) oldCanvas.replaceWith(previews[activeSide]);
           else resultSheet.prepend(previews[activeSide]);
@@ -479,8 +482,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     discardChangesButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
-      const renders = renderEditedPages();
-      await save(settings, renders);
+      await save(settings, (side) => renderEditedPages(2048, side)[side]);
       changed = true;
       dialog.close();
     } catch (error) {
