@@ -105,7 +105,9 @@ export function openScanner({ importOnly, append, onFinish, storageStatus }) {
     </div>`, () => {
     ended = true;
     teardownCamera({ stopTracks: true });
-    onFinish(saved, pendingRetry.length + latestFailures.filter((item) => item.quota).length);
+    const quota = pendingRetry.filter((item) => item.quota).length + latestFailures.filter((item) => item.quota).length;
+    const other = pendingRetry.filter((item) => !item.quota).length;
+    onFinish(saved, quota + other, { quotaOnly: other === 0 && quota > 0, quota, other });
   });
 
   const video = dialog.querySelector('video');
@@ -216,7 +218,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus }) {
     } catch (error) {
       if (auto) auto.checked = false;
       if (isQuotaError(error) && blob) {
-        pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null } });
+        pendingRetry.push({ kind: 'capture', blob, options: { mode, corners: observation?.corners ?? null }, quota: true });
         updateRetryButton();
         say(quotaFailureGuidance('capture'));
       } else {
@@ -393,29 +395,34 @@ export function openScanner({ importOnly, append, onFinish, storageStatus }) {
     lock(true);
     let savedCount = 0;
     let failure = '';
-    while (pendingRetry.length) {
-      const item = pendingRetry[0];
-      say('실패한 사진을 다시 저장하는 중…');
-      try {
-        const count = await append(item.blob, item.options);
-        noteSaved(count);
-        savedCount += count;
-        pendingRetry.shift();
-        updateRetryButton();
-      } catch (error) {
-        if (isQuotaError(error)) {
-          if (auto) auto.checked = false;
-          failure = quotaFailureGuidance('capture');
-        } else {
-          failure = message(error, '촬영한 사진을 저장하지 못했어요.');
+    try {
+      while (pendingRetry.length) {
+        const item = pendingRetry[0];
+        say('실패한 사진을 다시 저장하는 중…');
+        try {
+          const count = await append(item.blob, item.options);
+          noteSaved(count);
+          savedCount += count;
+          pendingRetry.shift();
+          updateRetryButton();
+        } catch (error) {
+          if (isQuotaError(error)) {
+            if (auto) auto.checked = false;
+            item.quota = true;
+            failure = quotaFailureGuidance('capture');
+          } else {
+            item.quota = false;
+            failure = message(error, '촬영한 사진을 저장하지 못했어요.');
+          }
+          break;
         }
-        break;
       }
+      say(failure
+        ? `${savedCount ? `${savedCount}장을 저장했어요. ` : ''}${failure}`
+        : `${savedCount}장을 다시 저장했어요. 더 촬영하거나 완료를 누르세요.`);
+    } finally {
+      lock(false);
     }
-    say(failure
-      ? `${savedCount ? `${savedCount}장을 저장했어요. ` : ''}${failure}`
-      : `${savedCount}장을 다시 저장했어요. 더 촬영하거나 완료를 누르세요.`);
-    lock(false);
   }
 
   dialog.addEventListener('change', (event) => {

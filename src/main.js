@@ -138,11 +138,14 @@ function updateStoragePanel(focusMessage = false) {
   if (hadFocus || focusMessage) app.querySelector('[data-storage-message]')?.focus({ preventScroll: true });
 }
 
-async function refreshStorageStatus(messageText) {
+async function refreshStorageStatus(messageText = '') {
+  const nav = navigation;
   const panel = app.querySelector('[data-storage-panel]');
   const hadFocus = panel?.contains(document.activeElement) ?? false;
-  storageStatus = await readStorageStatus(undefined, storageStatus.offlineReady);
-  if (messageText !== undefined) storageMessage = messageText;
+  if (!messageText) storageMessage = '';
+  const next = await readStorageStatus(undefined, storageStatus.offlineReady);
+  storageStatus = summarizeStorage({ ...next, offlineReady: storageStatus.offlineReady });
+  if (nav === navigation) storageMessage = messageText;
   updateStoragePanel(hadFocus);
 }
 
@@ -226,6 +229,7 @@ function go(doc, selected, replace = false) {
   const moved = activeDoc?.id !== doc?.id;
   activeDoc = doc;
   pageId = selected;
+  if (moved) storageMessage = '';
   setRoute(doc?.id, replace);
   render();
   if (moved) window.scrollTo(0, 0);
@@ -291,22 +295,28 @@ function scan(doc, importOnly) {
     } finally {
       if (!pixels) raw.close?.();
     }
-  }, onFinish(count, pending = 0) {
+  }, onFinish(count, pending = 0, failureSummary) {
     document.removeEventListener('click', noteExplicit, true);
     document.removeEventListener('keydown', noteExplicit, true);
     const closedExplicitly = explicitClose;
     explicitClose = false;
+    const quotaOnly = failureSummary ? failureSummary.other === 0 && failureSummary.quota > 0 : true;
     if (count) {
+      storageMessage = '';
       const next = { ...target, pages: [...(doc?.pages ?? []), ...added] };
       if (activeDoc?.id === next.id) activeDoc = next;
       if (!historyPop && closedExplicitly) go(next, newest);
       else if (!historyPop && !routeId()) render();
       toast(pending
-        ? `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요. 이미 저장된 문서는 그대로 있어요.`
+        ? quotaOnly
+          ? `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 저장 공간이 부족해 보관함에 없어요. 이미 저장된 문서는 그대로 있어요.`
+          : `${count}장을 보관함에 저장했어요. 실패한 사진 ${pending}장은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.`
         : `${count}장을 보관함에 저장했어요.`);
     } else if (pending) {
       if (!historyPop && !routeId()) render();
-      toast('실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.');
+      toast(quotaOnly
+        ? '실패한 사진은 저장 공간이 부족해 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.'
+        : '실패한 사진은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요.');
     }
     if (count) void refreshStorageStatus();
   } });
@@ -424,11 +434,12 @@ app.addEventListener('click', async (event) => {
         break;
       }
       case 'request-persist': {
+        const nav = navigation;
         button.disabled = true;
         button.textContent = '요청하는 중…';
         const result = await requestPersistentStorage(undefined, storageStatus.offlineReady);
-        storageStatus = result.status;
-        storageMessage = persistRequestMessage(result.granted);
+        storageStatus = summarizeStorage({ ...result.status, offlineReady: storageStatus.offlineReady });
+        if (nav === navigation) storageMessage = persistRequestMessage(result.granted);
         updateStoragePanel(true);
         break;
       }
@@ -610,7 +621,8 @@ async function boot() {
   try {
     library = await openLibrary({ onBlocked: showBlocked });
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
-    storageStatus = await readStorageStatus(undefined, storageStatus.offlineReady);
+    const nextStorage = await readStorageStatus(undefined, storageStatus.offlineReady);
+    storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady });
     await openDocument(routeId(), true);
   } catch {
     showStartupError();
