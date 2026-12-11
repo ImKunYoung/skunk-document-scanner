@@ -2,7 +2,7 @@ import './style.css';
 import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
-import { openScanner } from './scanner.js';
+import { importFileKey, openScanner } from './scanner.js';
 import { collectOcrPages, normalized as normalize, ocrMatches, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from './storage.js';
@@ -276,7 +276,7 @@ function scan(doc, importOnly) {
   };
   document.addEventListener('click', noteExplicit, true);
   document.addEventListener('keydown', noteExplicit, true);
-  openScanner({ importOnly, storageStatus, async append(blob, { mode, pixels, corners }) {
+  openScanner({ importOnly, storageStatus, initialSavedKeys: (doc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners }) {
     const raw = pixels ?? await decodeImage(blob);
     try {
       const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -284,8 +284,10 @@ function scan(doc, importOnly) {
         id: id(), blob,
         settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
       };
+      const importedFileKey = pixels ? undefined : importFileKey(blob);
       const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => ({
         id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+        ...(importedFileKey ? { importedFileKey } : {}),
       })));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
       target = await appendDoc(receiving, pages, { source });

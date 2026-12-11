@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve } from 'node:path';
+import { importFileKey, partitionImport } from '../src/scanner.js';
+
+const distDir = resolve('dist');
+const mimeTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+  '.json': 'application/json',
+};
+
+function startDistServer() {
+  return new Promise((resolvePromise) => {
+    const server = createServer(async (req, res) => {
+      const cleanPath = (req.url || '/').split('?')[0];
+      const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
+      const target = join(distDir, rel);
+      try {
+        const body = await readFile(target);
+        res.writeHead(200, { 'Content-Type': mimeTypes[extname(target)] || 'application/octet-stream' });
+        res.end(body);
+      } catch {
+        res.writeHead(404);
+        res.end('Not found');
+      }
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolvePromise({ server, url: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+async function pngBuffer(color) {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const bytes = await page.evaluate(async (fill) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 40;
+      canvas.height = 40;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, 40, 40);
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }, color);
+    return Buffer.from(bytes);
+  } finally {
+    await browser.close();
+  }
+}
+
+test('partitionImport skips persisted keys from existing pages and handles legacy docs without importedFileKey', () => {
+  const fileA = { name: 'a.png', size: 100, lastModified: 1000 };
+  const fileB = { name: 'b.png', size: 200, lastModified: 2000 };
+  const legacyDoc = { pages: [{ id: 'p1' }, { id: 'p2', importedFileKey: importFileKey(fileA) }] };
+  const initialSavedKeys = legacyDoc.pages.map((page) => page.importedFileKey).filter(Boolean);
+  const savedKeys = new Set(initialSavedKeys);
+  const { pending, skipped } = partitionImport([fileA, fileB], savedKeys);
+  assert.deepEqual(skipped, [fileA]);
+  assert.deepEqual(pending, [fileB]);
+});
+
+test('reopening import dialog for the same document skips already-imported files', async () => {
+  const { server, url } = await startDistServer();
+  const dir = await mkdtemp(join(tmpdir(), 'skunk-issue-87-'));
+  const firstPath = join(dir, 'page-1.png');
+  const secondPath = join(dir, 'page-2.png');
+  await writeFile(firstPath, await pngBuffer('#224466'));
+  await writeFile(secondPath, await pngBuffer('#884422'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.goto(url, { waitUntil: 'networkidle' });
+
+    await page.getByRole('button', { name: '사진 가져오기' }).first().click();
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([firstPath]);
+    await page.getByText('파일 1개 중 1개를 저장했어요.').waitFor();
+    await page.locator('dialog.scanner-dialog [data-done]').click();
+
+    await page.getByRole('button', { name: '사진 추가' }).click();
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([firstPath]);
+    await page.getByText('이미 저장한 파일 1개(page-1.png)는 다시 추가하지 않았어요.').waitFor();
+    assert.equal(await page.locator('.page-thumb').count(), 1);
+
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([firstPath, secondPath]);
+    await page.getByText('파일 1개 중 1개를 저장했어요. 이미 저장한 파일 1개(page-1.png)는 다시 추가하지 않았어요.').waitFor();
+    await page.locator('dialog.scanner-dialog [data-done]').click();
+    await page.locator('.page-thumb').nth(1).waitFor();
+    assert.equal(await page.locator('.page-thumb').count(), 2);
+  } finally {
+    await browser.close();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

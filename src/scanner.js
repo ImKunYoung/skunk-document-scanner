@@ -49,11 +49,11 @@ export function renderImportFailures(failures) {
 }
 
 
-export function openScanner({ importOnly, append, onFinish, storageStatus }) {
+export function openScanner({ importOnly, append, onFinish, storageStatus, initialSavedKeys = [] }) {
   const liveCamera = !importOnly && typeof navigator.mediaDevices?.getUserMedia === 'function';
   let mode = 'document';
   let saved = 0;
-  const savedKeys = new Set();
+  const savedKeys = new Set(initialSavedKeys);
   let latestFailures = [];
   let stream;
   let ended = false;
