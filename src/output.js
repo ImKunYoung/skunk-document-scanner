@@ -12,12 +12,27 @@ const startupProgress = {
   'initializing api': [0.16, 0.04],
 };
 
-async function readAsset(url, label) {
+function ocrAbortError() {
+  return new DOMException('문자 인식을 중단했어요.', 'AbortError');
+}
+
+function isAbortError(error) {
+  return error?.name === 'AbortError';
+}
+
+async function readAsset(url, label, signal) {
+  if (signal?.aborted) throw ocrAbortError();
   let response;
   try {
-    response = await fetch(url);
-    if (response.ok) return await response.arrayBuffer();
+    response = await fetch(url, signal ? { signal } : undefined);
+    if (signal?.aborted) throw ocrAbortError();
+    if (response.ok) {
+      const buffer = await response.arrayBuffer();
+      if (signal?.aborted) throw ocrAbortError();
+      return buffer;
+    }
   } catch (error) {
+    if (signal?.aborted || isAbortError(error)) throw ocrAbortError();
     throw new Error(`${label} 파일을 불러올 수 없습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`, { cause: error });
   }
   throw new Error(`${label} 파일을 불러올 수 없습니다 (HTTP ${response.status}). 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`);
@@ -31,17 +46,32 @@ function createOcrWorker() {
   const worker = new Worker(workerUrl);
   let jobId = 0;
 
-  function run(action, payload, onProgress, transfers = [], timeout = 0) {
+  function run(action, payload, onProgress, transfers = [], timeout = 0, signal = undefined) {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(ocrAbortError());
+        return;
+      }
       const id = ++jobId;
+      let settled = false;
       const timer = timeout ? setTimeout(() => {
-        finish(reject, new Error('문자 인식 엔진 초기화 시간이 초과되었습니다. 다시 시도해 주세요.'));
+        const timeoutMessage = action === 'recognize'
+          ? '문자 인식 시간이 초과되었습니다. 다시 시도해 주세요.'
+          : '문자 인식 엔진 초기화 시간이 초과되었습니다. 다시 시도해 주세요.';
+        finish(reject, new Error(timeoutMessage));
       }, timeout) : undefined;
+      function onAbort() {
+        finish(reject, ocrAbortError());
+      }
       function finish(settle, value) {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
         worker.onmessage = worker.onerror = worker.onmessageerror = null;
         settle(value);
       }
+      signal?.addEventListener('abort', onAbort, { once: true });
       worker.onerror = (event) => {
         event.preventDefault();
         finish(reject, new Error(event.message || '문자 인식 엔진이 중단되었습니다.'));
@@ -70,6 +100,7 @@ function createOcrWorker() {
 }
 
 const OCR_IDLE_MS = 30_000;
+const OCR_PAGE_TIMEOUT_MS = 60_000;
 let cachedOcrEngine = null;
 
 export function releaseOcrWorker() {
@@ -83,8 +114,14 @@ if (typeof globalThis.addEventListener === 'function') {
   globalThis.addEventListener('pagehide', releaseOcrWorker);
 }
 
-export async function recognizePages(images, language, onProgress, onPage) {
+export async function recognizePages(images, language, onProgress, onPageOrOptions, ...rest) {
   if (!['kor+eng', 'kor', 'eng'].includes(language)) throw new Error('지원하지 않는 인식 언어입니다.');
+  const options = typeof onPageOrOptions === 'function' ? (rest[0] ?? {}) : (onPageOrOptions ?? {});
+  const onPage = typeof onPageOrOptions === 'function' ? onPageOrOptions : options.onPage;
+  const signal = options.signal;
+  const pageTimeoutMs = options.pageTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
+  const startupTimeoutMs = options.startupTimeoutMs ?? OCR_PAGE_TIMEOUT_MS;
+  if (signal?.aborted) throw ocrAbortError();
   if (images.length === 0) {
     onProgress?.(1);
     return [];
@@ -108,10 +145,25 @@ export async function recognizePages(images, language, onProgress, onPage) {
     reused = true;
   } else {
     releaseOcrWorker();
-    const langs = await Promise.all(language.split('+').map(async (code) => ({
-      code,
-      data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델')),
-    })));
+    const assetController = new AbortController();
+    const onAbort = () => assetController.abort();
+    if (signal) {
+      if (signal.aborted) assetController.abort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    let langs;
+    try {
+      langs = await Promise.all(language.split('+').map(async (code) => ({
+        code,
+        data: new Uint8Array(await readAsset(modelUrls[code], code === 'kor' ? '한국어 인식 모델' : '영어 인식 모델', assetController.signal)),
+      })));
+    } catch (error) {
+      assetController.abort();
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+    if (signal?.aborted) throw ocrAbortError();
     worker = createOcrWorker();
     try {
       function reportStartup({ status, progress }) {
@@ -120,10 +172,10 @@ export async function recognizePages(images, language, onProgress, onPage) {
       }
       // The worker treats URLs not ending in "js" as directories.
       const corePath = coreUrl.endsWith('js') ? coreUrl : `${coreUrl}#core.js`;
-      await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], 60_000);
+      await worker.run('load', { options: { lstmOnly: true, corePath } }, reportStartup, [], startupTimeoutMs, signal);
       await worker.run('loadLanguage', { langs, options: { cacheMethod: 'none' } }, reportStartup,
-        langs.map(({ data }) => data.buffer), 60_000);
-      await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], 60_000);
+        langs.map(({ data }) => data.buffer), startupTimeoutMs, signal);
+      await worker.run('initialize', { langs: language, oem: 1 }, reportStartup, [], startupTimeoutMs, signal);
     } catch (error) {
       worker.terminate();
       throw error;
@@ -131,18 +183,20 @@ export async function recognizePages(images, language, onProgress, onPage) {
   }
 
   let succeeded = false;
+  const results = [];
   try {
     if (reused) report(0.2);
-    const results = [];
     for (let i = 0; i < images.length; i++) {
+      if (signal?.aborted) throw ocrAbortError();
       const buffer = await images[i].arrayBuffer();
+      if (signal?.aborted) throw ocrAbortError();
       const result = await worker.run('recognize', {
         image: new Uint8Array(buffer),
         options: { tessedit_pageseg_mode: '3' },
         output: { text: true, blocks: true },
       }, ({ status, progress }) => {
         if (status === 'recognizing text') report(0.2 + 0.8 * (i + 0.95 * progress) / images.length);
-      }, [buffer]);
+      }, [buffer], pageTimeoutMs, signal);
       const lines = [];
       for (const block of result.blocks ?? []) {
         for (const paragraph of block.paragraphs ?? []) {
@@ -156,11 +210,17 @@ export async function recognizePages(images, language, onProgress, onPage) {
       await onPage?.(i, page);
       report(0.2 + 0.8 * (i + 1) / images.length);
     }
+    if (signal?.aborted) throw ocrAbortError();
     succeeded = true;
     const timer = setTimeout(releaseOcrWorker, OCR_IDLE_MS);
     timer.unref?.();
     cachedOcrEngine = { worker, language, timer };
     return results;
+  } catch (error) {
+    try {
+      error.partialResults = results;
+    } catch {}
+    throw error;
   } finally {
     if (!succeeded) worker.terminate();
   }
