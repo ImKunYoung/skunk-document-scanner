@@ -69,19 +69,23 @@ function tiffOrientation(bytes, tiff, end) {
     if (u16(bytes, pos, little) === 0x0112) {
       const type = u16(bytes, pos + 2, little);
       const n = u32(bytes, pos + 4, little);
-      if (type !== 3 || n !== 1) return 1;
+      if (type !== 3 || n !== 1) return 0;
       const value = u16(bytes, pos + 8, little);
-      return value >= 1 && value <= 8 ? value : 1;
+      return value >= 1 && value <= 8 ? value : 0;
     }
     pos += 12;
   }
   return 0;
 }
 
+function hasExifSignature(bytes, start, length) {
+  return length >= 6 && bytes[start] === 0x45 && bytes[start + 1] === 0x78 && bytes[start + 2] === 0x69 &&
+    bytes[start + 3] === 0x66 && bytes[start + 4] === 0 && bytes[start + 5] === 0;
+}
+
 function exifOrientation(bytes, start, length) {
   if (length < 14) return 0;
-  if (bytes[start] !== 0x45 || bytes[start + 1] !== 0x78 || bytes[start + 2] !== 0x69 || bytes[start + 3] !== 0x66 ||
-    bytes[start + 4] !== 0 || bytes[start + 5] !== 0) return 0;
+  if (!hasExifSignature(bytes, start, length)) return 0;
   return tiffOrientation(bytes, start + 6, start + length);
 }
 
@@ -92,13 +96,18 @@ function readJpegHeader(bytes) {
   let orientation = 1;
   let sawOrientation = false;
   let found = false;
+  let sawUnreadableExif = false;
+  let reachedEnd = false;
   while (offset + 1 < bytes.length) {
-    if (bytes[offset] !== 0xff) return found ? { width, height, orientation } : null;
+    if (bytes[offset] !== 0xff) break;
     while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
     if (offset >= bytes.length) break;
     const marker = bytes[offset];
     offset += 1;
-    if (marker === 0xd9) break;
+    if (marker === 0xd9) {
+      reachedEnd = true;
+      break;
+    }
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
     if (offset + 2 > bytes.length) break;
     const length = u16(bytes, offset, false);
@@ -108,16 +117,24 @@ function readJpegHeader(bytes) {
       if (value) {
         orientation = value;
         sawOrientation = true;
+      } else if (length - 2 < 6 || hasExifSignature(bytes, offset + 2, length - 2)) {
+        sawUnreadableExif = true;
       }
     } else if (!found && (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && length >= 7) {
       height = u16(bytes, offset + 3, false);
       width = u16(bytes, offset + 5, false);
       found = width > 0 && height > 0;
     }
-    if (marker === 0xda) break;
+    if (marker === 0xda) {
+      reachedEnd = true;
+      break;
+    }
     offset += length;
   }
-  return found ? { width, height, orientation } : null;
+  if (!found) return null;
+  const info = { width, height, orientation };
+  if (sawUnreadableExif || (!sawOrientation && !reachedEnd)) info.orientationTrusted = false;
+  return info;
 }
 
 function chunkTypeIs(bytes, offset, type) {
@@ -132,32 +149,33 @@ function readPngHeader(bytes) {
   const height = u32(bytes, 20, false);
   if (!width || !height) return null;
   let orientation = 1;
-  let orientationTrusted = true;
-  let sawExif = false;
-  let headerTruncated = false;
+  let sawValidExif = false;
+  let sawUnreadableExif = false;
+  let reachedIdat = false;
   let offset = 8;
   while (offset + 8 <= bytes.length) {
     const length = u32(bytes, offset, false);
     const type = offset + 4;
     const dataStart = offset + 8;
     const dataEnd = dataStart + length;
-    if (chunkTypeIs(bytes, type, 'IDAT')) break;
-    const isIhdr = chunkTypeIs(bytes, type, 'IHDR');
-    if (dataEnd + 4 > bytes.length) {
-      if (!isIhdr) headerTruncated = true;
+    if (chunkTypeIs(bytes, type, 'IDAT')) {
+      reachedIdat = true;
       break;
     }
+    if (dataEnd + 4 > bytes.length) break;
     if (chunkTypeIs(bytes, type, 'eXIf')) {
-      sawExif = true;
       const value = tiffOrientation(bytes, dataStart, dataEnd);
-      if (value) orientation = value;
-      if (orientation >= 5) orientationTrusted = false;
+      if (value) {
+        orientation = value;
+        sawValidExif = true;
+      } else {
+        sawUnreadableExif = true;
+      }
     }
     offset = dataEnd + 4;
   }
-  if (headerTruncated && !sawExif) orientationTrusted = false;
   const info = { width, height, orientation };
-  if (!orientationTrusted) info.orientationTrusted = false;
+  if (sawUnreadableExif || orientation >= 5 || !(reachedIdat || sawValidExif)) info.orientationTrusted = false;
   return info;
 }
 
@@ -169,7 +187,7 @@ function readWebpHeader(bytes) {
   const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
   const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
   if (!width || !height) return null;
-  return { width, height, orientation: 1 };
+  return { width, height, orientation: 1, orientationTrusted: false };
 }
 
 export function readImageHeader(bytes) {
