@@ -23,6 +23,7 @@
 - `src/actions.js`: OCR 실행, 내보내기, 공유(`prepareShareFile`), 이름 변경, 확인 다이얼로그.
 - `src/views.js` / `src/ui.js` / `src/style.css`: 화면 마크업, 공통 다이얼로그·아이콘·오류 메시지 유틸리티, 스타일.
 - `src/filename.js`: UTF-8 바이트 길이 제한을 지키는 안전한 파일명 생성(`safeName`).
+- `src/storage.js`: 브라우저 저장 용량·지속 저장 상태 조회/요청 및 공간 부족 시 보존·재시도 안내 문구.
 - `src/sw.js`: 서비스 워커 템플릿(빌드 시 `REVISION`, `FILES`, `OPTIONAL_FILES`, `OPTIONAL_GROUPS`, `DECODED_HASHES`, `HASHES`가 주입됨). 기본 스캔·보관함은 `FILES`에 프리캐시하고, OCR 모델·코어와 검색 가능한 PDF 글꼴 등 선택형 자원은 `OPTIONAL_*`로 분리해 사용자가 준비할 때만 내려받는다.
 - `tests/*.test.js`: `node --test` 기반 단위 및 Playwright E2E 테스트.
 

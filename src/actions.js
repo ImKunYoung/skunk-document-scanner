@@ -290,9 +290,13 @@ export function openRecognition({ doc, page, save, onSaved }) {
       preservedText.textContent = '';
       return;
     }
-    const action = preserved.reason === 'edit' ? '이미지를 보정하기'
-      : preserved.reason === 'restore' ? '다른 교정본을 복구하기' : '다시 인식하기';
-    preservedNote.textContent = `${action} 전에 저장한 교정본입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.`;
+    if (preserved.reason === 'mixed') {
+      preservedNote.textContent = '이전 작업에서 보관해 둔 교정본들을 합친 내용입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.';
+    } else {
+      const action = preserved.reason === 'edit' ? '이미지를 보정하기'
+        : preserved.reason === 'restore' ? '다른 교정본을 복구하기' : '다시 인식하기';
+      preservedNote.textContent = `${action} 전에 저장한 교정본입니다. 따로 보관되며 검색과 PDF 내보내기에는 자동 포함되지 않습니다.`;
+    }
     preservedText.textContent = preserved.text || '텍스트를 비운 교정본입니다.';
   }
 

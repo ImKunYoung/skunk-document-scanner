@@ -42,6 +42,7 @@ This is verified in `tests/scanner.test.js` using local fixtures while asserting
   1. Run `npm run build && npm run preview`.
   2. Open the preview URL, wait for the Service Worker to activate, then switch DevTools Network to **Offline** and reload.
   3. Confirm the app loads and scans local images offline. Basic scan and library use are precached; OCR models and the searchable-PDF font are downloaded only when prepared from the recognition or export dialog, and then work offline.
+- **Browser Storage & Durability**: The library shows the origin-wide `navigator.storage.estimate()` usage/quota and the persisted-storage state separately from offline readiness. Users can request persistent storage when the browser supports it; if it is unsupported or denied, scanning still works and the UI directs users to export documents as backups. Persistent storage does not protect documents from a user clearing site data. When a quota error aborts an IndexedDB transaction, already-saved documents are left unchanged, failed captures/imports stay in the open scanner for retry, and imported source files can be reselected.
 
 ## PWA Subpath Deployment & Migration
 
