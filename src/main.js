@@ -8,7 +8,7 @@ import { dialogHeader, icon, message, openDialog, requestDialogClose } from './u
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from './storage.js';
 import { documentView, frame, libraryResults, libraryView, storagePanel } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
-import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom } from './zoom.js';
+import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from './zoom.js';
 
 const app = document.querySelector('#app');
 app.dataset.booted = '1';
@@ -547,7 +547,8 @@ app.addEventListener('keydown', (event) => {
 app.addEventListener('wheel', (event) => {
   if (!event.target.closest?.('[data-page-viewport]') || !(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
-  setPageZoom(pageZoom.scale * Math.exp(-event.deltaY * 0.0015));
+  const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, window.innerHeight || 400);
+  setPageZoom(pageZoom.scale * Math.exp(-deltaY * 0.0015));
 }, { passive: false });
 app.addEventListener('pointerdown', (event) => {
   if (pageZoom.scale <= 1 || event.button !== 0) return;

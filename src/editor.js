@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
-import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom } from './zoom.js';
+import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from './zoom.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
@@ -586,9 +586,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     stage.addEventListener('wheel', (event) => {
       if (!(event.ctrlKey || event.metaKey)) return;
       event.preventDefault();
-      setEditorZoom(name, zooms[name].scale * Math.exp(-event.deltaY * 0.0015));
+      const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, window.innerHeight || 400);
+      setEditorZoom(name, zooms[name].scale * Math.exp(-deltaY * 0.0015));
     }, { passive: false });
   }
+  window.addEventListener('resize', applyEditorZooms);
+  dialog.addEventListener('close', () => window.removeEventListener('resize', applyEditorZooms), { once: true });
 
   dialog.addEventListener('click', (event) => {
     const button = event.target.closest('button');
