@@ -1,0 +1,108 @@
+import { isEditedOcr, preservedEditedOcr } from './actions.js';
+
+function pageList(numbers) {
+  return numbers.map((number) => `${number}페이지`).join(', ');
+}
+
+function sideLabel(side) {
+  return side === 1 ? '오른쪽 페이지' : '왼쪽 페이지';
+}
+
+function combinedPreserved(bySide, savedAt) {
+  const edited = bySide.filter((page) => isEditedOcr(page.ocr));
+  if (edited.length === 1) return preservedEditedOcr(edited[0].ocr, 'edit', savedAt);
+  if (edited.length > 1) {
+    return {
+      text: edited.map((page) => `${sideLabel(page.side)} 교정본\n${page.ocr?.text ?? ''}`).join('\n\n'),
+      reason: 'edit',
+      savedAt,
+    };
+  }
+  const preserved = bySide.filter((page) => page.preservedOcr);
+  if (preserved.length === 1) return { ...preserved[0].preservedOcr };
+  if (preserved.length > 1) {
+    return {
+      text: preserved.map((page) => `${sideLabel(page.side)} 교정본\n${page.preservedOcr.text ?? ''}`).join('\n\n'),
+      reason: 'edit',
+      savedAt,
+    };
+  }
+  return null;
+}
+
+export function describeModeChange(pages, sourceId, fromMode, toMode) {
+  const from = fromMode === 'book' ? 'book' : 'document';
+  const to = toMode === 'book' ? 'book' : 'document';
+  const entries = pages
+    .map((page, index) => ({ page, number: index + 1 }))
+    .filter(({ page }) => page.sourceId === sourceId);
+  const pageNumbers = entries.map(({ number }) => number);
+  const editedPageNumbers = entries.filter(({ page }) => isEditedOcr(page.ocr)).map(({ number }) => number);
+  const hasPreserved = entries.some(({ page }) => page.preservedOcr);
+  const hasAutomaticText = entries.some(({ page }) => Boolean(page.ocr?.text?.trim()) && !isEditedOcr(page.ocr));
+  const firstPageNumber = pageNumbers[0] ?? pages.length + 1;
+  const lastPageNumber = pageNumbers[pageNumbers.length - 1] ?? firstPageNumber;
+  const hasFollowing = lastPageNumber < pages.length;
+  const orderText = to === 'book'
+    ? `${firstPageNumber}페이지가 왼쪽·오른쪽 두 장으로 나뉘어 ${firstPageNumber}페이지와 ${firstPageNumber + 1}페이지 자리에 순서대로 들어가요.${hasFollowing ? ' 뒤의 페이지는 한 장씩 뒤로 밀려요.' : ''}`
+    : `${pageList(pageNumbers)}가 ${firstPageNumber}페이지 자리에 한 장으로 합쳐져요.${hasFollowing ? ' 뒤의 페이지는 앞으로 당겨져요.' : ''}`;
+  const preservedText = editedPageNumbers.length
+    ? `${pageList(editedPageNumbers)}에 저장한 교정본은 ${to === 'book' ? '왼쪽 페이지' : '합쳐진 페이지'}의 보관본으로 남아 문자 인식 창에서 복구할 수 있어요.`
+    : hasPreserved
+      ? '이전에 보관해 둔 교정본은 새 페이지의 보관본으로 남아 문자 인식 창에서 복구할 수 있어요.'
+      : '영향받는 교정본은 없어요.';
+  const automaticText = hasAutomaticText
+    ? '자동으로 인식한 텍스트는 새 페이지에 맞지 않아 지워지므로, 저장 후 문자 인식을 다시 실행해 주세요.'
+    : '';
+  const summaryText = [orderText, preservedText, automaticText].filter(Boolean).join(' ');
+  return {
+    fromMode: from,
+    toMode: to,
+    fromCount: entries.length,
+    toCount: to === 'book' ? 2 : 1,
+    firstPageNumber,
+    pageNumbers,
+    editedPageNumbers,
+    orderText,
+    preservedText,
+    automaticText,
+    summaryText,
+    confirmText: `${summaryText} 계속 편집하면 기존 자료는 그대로 남아요.`,
+  };
+}
+
+export function buildModeChangePages({ pages, sourceId, mode, renders, makeId, savedAt }) {
+  const bySide = pages
+    .filter((page) => page.sourceId === sourceId)
+    .sort((a, b) => (a.side ?? 0) - (b.side ?? 0));
+  let preservedList;
+  if (mode === 'book') {
+    const sourcePage = bySide[0];
+    const leftPreserved = !sourcePage
+      ? null
+      : isEditedOcr(sourcePage.ocr)
+        ? preservedEditedOcr(sourcePage.ocr, 'edit', savedAt)
+        : (sourcePage.preservedOcr ?? null);
+    preservedList = [leftPreserved, null];
+  } else {
+    preservedList = [combinedPreserved(bySide, savedAt)];
+  }
+  return renders.map((render, side) => ({
+    id: makeId(),
+    sourceId,
+    side,
+    width: render.width,
+    height: render.height,
+    image: render.image,
+    ocr: null,
+    preservedOcr: preservedList[side] ?? null,
+  }));
+}
+
+export function restructurePagesForModeChange(pages, sourceId, replacements) {
+  const firstIndex = pages.findIndex((page) => page.sourceId === sourceId);
+  if (firstIndex < 0) return [...pages, ...replacements];
+  const rest = pages.filter((page) => page.sourceId !== sourceId);
+  const insertAt = pages.slice(0, firstIndex).filter((page) => page.sourceId !== sourceId).length;
+  return [...rest.slice(0, insertAt), ...replacements, ...rest.slice(insertAt)];
+}

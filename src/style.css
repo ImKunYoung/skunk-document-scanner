@@ -261,6 +261,11 @@ dialog::backdrop { background: #12251db0; }
 .action-body progress { width: 100%; height: 11px; accent-color: var(--green); }
 .actions-row { display: flex; flex-wrap: wrap; gap: 7px; }
 .ocr-guard, .preserved-ocr { display: grid; gap: 9px; min-width: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--soft); }
+.edit-controls > .segmented { align-self: flex-start; }
+.mode-change-note { margin: 0; padding: 9px 10px; border-radius: 9px; background: var(--soft); color: var(--muted); font-size: 12px; line-height: 1.55; }
+.mode-change-confirm { display: grid; gap: 9px; padding: 12px 19px; border-top: 1px solid var(--line); background: var(--soft); }
+.mode-change-confirm p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.55; }
+.mode-change-confirm .button { min-height: 37px; padding: 6px 12px; font-size: 13px; }
 .ocr-guard p { color: var(--ink); font-size: 13px; line-height: 1.5; }
 .preserved-ocr-header { display: grid; gap: 3px; }
 .preserved-ocr-header strong { color: var(--ink); font-size: 13px; }
