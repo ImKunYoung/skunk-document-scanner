@@ -3,7 +3,7 @@ import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, o
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
-import { collectOcrPages, normalized as normalize, openLibrary, searchExcerpts } from './store.js';
+import { collectOcrPages, normalized as normalize, ocrMatches, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from './storage.js';
 import { documentView, frame, libraryResults, libraryView, storagePanel } from './views.js';
@@ -80,20 +80,26 @@ function scheduleLegacyExcerpts(doc) {
 
 function refreshResults() {
   const needle = normalize(query.trim());
-  const visible = [...summaries.values()].filter((doc) => !needle || normalize(doc.title).includes(needle) ||
-    doc.ocrTexts.some((text) => normalize(text).includes(needle)));
-  visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
-    sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
-  for (const doc of visible) {
+  const visible = [];
+  for (const doc of summaries.values()) {
     if (!needle) {
       delete doc.matches;
+      visible.push(doc);
       continue;
     }
-    if (doc.ocrPages) {
+    const titleMatches = normalize(doc.title).includes(needle);
+    if (Array.isArray(doc.ocrPages) && doc.ocrPages.length > 0) {
       doc.matches = searchExcerpts(doc, query);
+      if (titleMatches || doc.matches.length > 0) visible.push(doc);
       continue;
     }
-    if (!doc.ocrTexts.some((text) => normalize(text).includes(needle))) {
+    const ocrMatched = ocrMatches(doc, needle);
+    if (titleMatches || ocrMatched) visible.push(doc);
+    if (Array.isArray(doc.ocrPages)) {
+      doc.matches = [];
+      continue;
+    }
+    if (!ocrMatched) {
       doc.matches = [];
       continue;
     }
@@ -105,6 +111,8 @@ function refreshResults() {
       scheduleLegacyExcerpts(doc);
     }
   }
+  visible.sort(sort === 'title' ? (a, b) => titles.compare(a.title, b.title) || b.updatedAt - a.updatedAt :
+    sort === 'oldest' ? (a, b) => a.updatedAt - b.updatedAt : (a, b) => b.updatedAt - a.updatedAt);
   app.querySelector('#doc-count').textContent = `${visible.length}개`;
   media((imageURL) => { app.querySelector('#library-results').innerHTML = libraryResults(visible, needle, imageURL); });
 }
