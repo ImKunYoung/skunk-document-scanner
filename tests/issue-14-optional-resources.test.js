@@ -197,7 +197,14 @@ test('build separates basic precache from OCR and searchable PDF resources', () 
   assert.equal(decodedHashes[findOptional(/GowunDodum/)] ?? null, null);
 
   const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.match(mainSource, /기본 오프라인 준비됨/);
+  assert.equal(mainSource.includes("privateLabel = '기본 오프라인 준비됨'"), false);
+  assert.match(mainSource, /offlineReady: true/);
+  assert.match(mainSource, /문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요/);
+
+  const actionsSource = readFileSync(new URL('../src/actions.js', import.meta.url), 'utf8');
+  assert.match(actionsSource, /restoreOptionalResourceFocus\(ownedFocus, ocrResourceStatus, submitButton\)/);
+  assert.match(actionsSource, /restoreOptionalResourceFocus\(ownedFocus, pdfResourceStatus, formats\[0\]\)/);
+  assert.equal(actionsSource.includes('registration?.active ?? registration?.waiting'), false);
 
   const entryChunk = readdirSync(new URL('../dist/assets', import.meta.url)).find((file) => /^index-[^/]+\.js$/.test(file));
   const entrySource = readFileSync(new URL(`../dist/assets/${entryChunk}`, import.meta.url), 'utf8');
@@ -432,6 +439,56 @@ test('optional resource client keeps timeouts retryable and selects the page sco
       assert.equal(settled, false);
       mock.timers.tick(1);
       assert.equal((await status).state, 'error');
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('progress messages extend the preparation deadline and only active workers are used', async () => {
+  const calls = [];
+  const waitingWorker = replyingWorker('waiting', calls, { type: 'skunk:optional-resources-status', state: 'ready' });
+  await withPageNavigator({
+    controller: null,
+    getRegistrations: async () => [{ scope: appScope, active: null, waiting: waitingWorker, installing: waitingWorker }],
+    getRegistration: async () => ({ active: null, waiting: waitingWorker }),
+  }, async () => {
+    assert.equal((await queryOptionalResources(['ocr-kor'])).state, 'unavailable');
+    assert.deepEqual(calls, []);
+  });
+
+  let progressPort;
+  const progressingWorker = {
+    postMessage(_message, transfer) {
+      calls.push('progressing');
+      progressPort = transfer[0];
+      transfer[0].postMessage({ type: 'skunk:optional-resources-progress', completed: 1, total: 2 });
+    },
+  };
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await withPageNavigator({
+      controller: progressingWorker,
+      getRegistrations: async () => [],
+      getRegistration: async () => null,
+    }, async () => {
+      const progressEvents = [];
+      const preparing = prepareOptionalResources(['ocr-kor'], (progressData) => { progressEvents.push(progressData); });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      assert.deepEqual(calls, ['progressing']);
+      assert.equal(progressEvents.length, 1);
+      assert.equal(progressEvents[0].completed, 1);
+      mock.timers.tick(29_999);
+      let settled = false;
+      preparing.then((value) => { settled = value; });
+      await flushMicrotasks();
+      assert.equal(settled, false);
+      mock.timers.tick(60_000);
+      await flushMicrotasks();
+      assert.equal(settled, false);
+      progressPort.postMessage({ type: 'skunk:optional-resources-status', state: 'ready' });
+      assert.equal((await preparing).state, 'ready');
     });
   } finally {
     mock.timers.reset();

@@ -77,7 +77,7 @@ function registrationMatchesScope(registration, expectedScope) {
 async function optionalResourceWorker() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   if (navigator.serviceWorker.controller) return navigator.serviceWorker.controller;
-  const workerFrom = (registration) => registration?.active ?? registration?.waiting ?? registration?.installing ?? null;
+  const workerFrom = (registration) => registration?.active ?? null;
   const expectedScope = expectedServiceWorkerScope();
   if (typeof navigator.serviceWorker.getRegistrations === 'function') {
     for (const registration of await navigator.serviceWorker.getRegistrations()) {
@@ -273,7 +273,7 @@ export function openRecognition({ doc, page, save, onSaved }) {
     if (request !== ocrResourceRequest || !dialog.isConnected) return;
     ocrResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     sync();
-    if (ocrResourceState === 'ready') submitButton.focus();
+    if (ocrResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, submitButton);
     else if (ocrResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, ocrResourceStatus, prepareOcrButton);
   });
 
@@ -656,7 +656,7 @@ export function openExport(doc) {
     if (request !== pdfResourceRequest || !dialog.isConnected) return;
     pdfResourceState = result?.state === 'ready' ? 'ready' : result?.state === 'unavailable' ? 'unavailable' : 'error';
     applyPdfResourceState();
-    if (pdfResourceState === 'ready') formats[0]?.focus();
+    if (pdfResourceState === 'ready') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, formats[0]);
     else if (pdfResourceState === 'error') restoreOptionalResourceFocus(ownedFocus, pdfResourceStatus, preparePdfButton);
   });
 
