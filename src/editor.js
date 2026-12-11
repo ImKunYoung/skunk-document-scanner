@@ -8,17 +8,22 @@ const fraction = (value) => Math.max(0, Math.min(1, value));
 const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 const zoomPanStep = 56;
 
-export async function openEditor({ source, side, sides, isCurrent, save, onSaved }) {
+export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan }) {
   const pixels = await decodeImage(source.blob);
   if (!isCurrent()) {
     pixels.close?.();
     return;
   }
   const settings = structuredClone(source.settings);
+  settings.mode = settings.mode === 'book' ? 'book' : 'document';
   settings.erasures ??= [];
-  const initial = JSON.stringify(settings);
+  const initialSettings = structuredClone(settings);
+  const initial = JSON.stringify(initialSettings);
   const hasChanges = () => JSON.stringify(settings) !== initial;
   const book = settings.mode === 'book';
+  const originalMode = settings.mode;
+  const isBook = () => settings.mode === 'book';
+  const modeChanged = () => settings.mode !== originalMode;
   let activeSide = side;
   let tab = 'crop';
   let erase = false;
@@ -68,6 +73,11 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
         <p class="sr-only" data-editor-status aria-live="polite" aria-atomic="true"></p>
       </div>
       <div class="edit-controls">
+        <fieldset class="segmented" aria-label="스캔 유형">
+          <label><input type="radio" name="edit-mode" value="document"${book ? '' : ' checked'}><span>${icon('file')}문서 · 한 장</span></label>
+          <label><input type="radio" name="edit-mode" value="book"${book ? ' checked' : ''}><span>${icon('book')}책 · 두 장</span></label>
+        </fieldset>
+        <p class="mode-change-note" data-mode-note hidden></p>
         <div class="field"><label for="scan-filter">색상</label><select id="scan-filter">${Object.entries(filters).map(([value, name]) => `<option value="${value}"${value === settings.filter ? ' selected' : ''}>${name}</option>`).join('')}</select></div>
         <button type="button" class="button secondary" data-rotate>${icon('rotate')}오른쪽으로 회전</button>
         <div class="edit-pair">
@@ -85,13 +95,13 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
             <button type="button" class="button quiet nudge-down" data-nudge="0,1" aria-label="선택한 모서리 아래로 이동">아래</button>
           </div>
         </div>
-        ${book ? `<div class="book-controls">
-          ${sides.length > 1 ? `<label class="field">미리 볼 페이지<select data-side><option value="0"${side === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${side === 1 ? ' selected' : ''}>오른쪽</option></select></label>` : ''}
+        <div class="book-controls" data-book-controls${book ? '' : ' hidden'}>
+          <label class="field">미리 볼 페이지<select data-side><option value="0"${side === 0 ? ' selected' : ''}>왼쪽</option><option value="1"${side === 1 ? ' selected' : ''}>오른쪽</option></select></label>
           <label class="field">책등 위치 <input aria-label="책등 위치" data-split type="range" min="25" max="75" step="any" value="${(settings.split ?? 0.5) * 100}"></label>
           <button type="button" class="button quiet" data-auto-split>자동으로 나누기</button>
           <button type="button" class="button quiet" data-spread-rotate>펼친 면 회전</button>
           <label class="switch"><input type="checkbox" data-straighten ${settings.straighten ? 'checked' : ''}>책 곡면 펴기</label>
-        </div>` : ''}
+        </div>
         <div class="erase-controls">
           <button type="button" class="button secondary" data-erase aria-pressed="false">${icon('erase')}가림 지우기</button>
           <div data-erase-tools hidden>
@@ -105,6 +115,13 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
           </div>
           <small>지정한 영역을 주변 종이 색으로 채웁니다. 가려진 글자는 복구되지 않습니다.</small>
         </div>
+      </div>
+    </div>
+    <div class="mode-change-confirm" data-mode-confirm role="region" aria-labelledby="mode-confirm-text" hidden>
+      <p id="mode-confirm-text" data-mode-confirm-text></p>
+      <div class="actions-row">
+        <button type="button" class="button secondary" data-mode-cancel aria-describedby="mode-confirm-text">계속 편집</button>
+        <button type="button" class="button primary" data-mode-apply aria-describedby="mode-confirm-text">변경하고 저장</button>
       </div>
     </div>
     <footer class="dialog-footer"><p class="inline-message" role="status"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`, () => {
@@ -136,6 +153,12 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
+  const bookControls = dialog.querySelector('[data-book-controls]');
+  const modeNote = dialog.querySelector('[data-mode-note]');
+  const modeConfirm = dialog.querySelector('[data-mode-confirm]');
+  const modeConfirmText = dialog.querySelector('[data-mode-confirm-text]');
+  const modeCancelButton = dialog.querySelector('[data-mode-cancel]');
+  const modeApplyButton = dialog.querySelector('[data-mode-apply]');
   const zoomLevel = dialog.querySelector('[data-zoom-level]');
   const zoomOutButton = dialog.querySelector('[data-zoom-out]');
   const zoomInButton = dialog.querySelector('[data-zoom-in]');
@@ -254,16 +277,15 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     editorPanDrag.stage.classList.remove('dragging');
     editorPanDrag = null;
   }
-
   const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
-  const effectiveSettings = () => (book && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
+  const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
   const renderEditedPages = (maxSide, onlySide) => renderPages(pixels, effectiveSettings(), maxSide, { onlySide, cache: renderCache });
   let legacyChecked = false;
   function upgradeLegacyErasures() {
     if (legacyChecked) return;
     legacyChecked = true;
     if (!settings.erasures.some((spot) => spot && !Number.isFinite(spot.sx))) return;
-    const baseSettings = book && source.settings.split == null
+    const baseSettings = source.settings.mode === 'book' && source.settings.split == null
       ? { ...source.settings, split: detectGutter(pixels, source.settings.corners) }
       : source.settings;
     settings.erasures = settings.erasures.map((spot) => (
@@ -271,7 +293,70 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     ));
   }
 
+  function planForMode() {
+    return modeChangePlan && modeChangePlan.toMode === settings.mode ? modeChangePlan : null;
+  }
+
+  function hideModeConfirm(restoreSave = true) {
+    modeConfirm.hidden = true;
+    if (restoreSave) saveButton.hidden = false;
+  }
+
+  function showModeConfirm() {
+    const plan = planForMode();
+    modeConfirmText.textContent = plan
+      ? plan.confirmText
+      : '스캔 유형을 바꾸면 이 사진의 페이지 수와 순서가 바뀌어요. 계속 편집하면 기존 페이지는 그대로 남아요.';
+    modeConfirm.hidden = false;
+    saveButton.hidden = true;
+    modeCancelButton.focus();
+  }
+
+  function syncModeUi() {
+    bookControls.hidden = !isBook();
+    const plan = planForMode();
+    modeNote.hidden = !plan;
+    if (plan) modeNote.textContent = plan.summaryText;
+    const subtitle = dialog.querySelector('.dialog-header p');
+    if (subtitle) {
+      subtitle.textContent = isBook()
+        ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.'
+        : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.';
+    }
+    if (!modeChanged()) hideModeConfirm();
+  }
+
+  function switchMode(nextMode) {
+    if (nextMode === settings.mode) return;
+    upgradeLegacyErasures();
+    settings.mode = nextMode;
+    autoSplit = undefined;
+    if (nextMode === 'book') {
+      settings.split ??= null;
+      settings.spreadTurns ??= 0;
+      settings.straighten ??= true;
+      settings.erasures = rebindSpreadErasures(pixels, settings);
+    } else {
+      for (const key of ['split', 'spreadTurns', 'straighten']) {
+        if (Object.hasOwn(initialSettings, key)) settings[key] = initialSettings[key];
+        else delete settings[key];
+      }
+      settings.erasures = settings.erasures.map((spot) => (spot ? { ...spot, side: 0 } : spot));
+      activeSide = 0;
+    }
+    syncModeUi();
+    const sideSelect = dialog.querySelector('[data-side]');
+    if (sideSelect) sideSelect.value = String(activeSide);
+    showTab('result');
+    const modeMessage = nextMode === 'book'
+      ? '책 모드로 바꿔 왼쪽·오른쪽 두 장 미리보기를 보여줘요.'
+      : '문서 모드로 바꿔 한 장 미리보기를 보여줘요.';
+    const plan = planForMode();
+    announce(plan ? `${modeMessage} ${plan.summaryText}` : modeMessage);
+  }
+
   function setDiscardPrompt(open) {
+    if (open) hideModeConfirm(false);
     if (open && !confirmingDiscard) {
       focusBeforeDiscard = dialog.contains(document.activeElement) && !discardConfirm.contains(document.activeElement)
         ? document.activeElement
@@ -414,7 +499,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     frame = requestAnimationFrame(() => {
       if (working || generation !== previewGeneration) return;
       try {
-        if (splitInput) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
+        if (splitInput && isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
           const previews = renderEditedPages(650, activeSide);
           const oldCanvas = resultSheet.querySelector('canvas');
@@ -590,6 +675,10 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   });
   dialog.addEventListener('change', (event) => {
     const target = event.target;
+    if (target.name === 'edit-mode') {
+      switchMode(target.value);
+      return;
+    }
     if (target.id === 'scan-filter') settings.filter = target.value;
     else if (target.hasAttribute('data-straighten')) {
       upgradeLegacyErasures();
@@ -635,14 +724,16 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     confirmingDiscard = false;
     dialog.close();
   });
-  saveButton.addEventListener('click', async () => {
-    if (!hasChanges()) { dialog.close(); return; }
+  async function performSave() {
+    if (working) return;
     working = true;
     setBusy(dialog, true);
     controls.inert = true;
     saveButton.disabled = true;
     keepEditingButton.disabled = true;
     discardChangesButton.disabled = true;
+    modeCancelButton.disabled = true;
+    modeApplyButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
       await save(settings, (side) => renderEditedPages(2048, side)[side]);
@@ -657,7 +748,30 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
       saveButton.disabled = false;
       keepEditingButton.disabled = false;
       discardChangesButton.disabled = false;
+      modeCancelButton.disabled = false;
+      modeApplyButton.disabled = false;
     }
+  }
+  saveButton.addEventListener('click', async () => {
+    if (!hasChanges()) { dialog.close(); return; }
+    if (modeChanged()) {
+      showModeConfirm();
+      return;
+    }
+    await performSave();
   });
+  modeCancelButton.addEventListener('click', () => {
+    if (working) return;
+    hideModeConfirm(true);
+    saveButton.focus();
+    announce('스캔 유형 변경을 취소했어요. 기존 페이지는 그대로 남아요.');
+  });
+  modeApplyButton.addEventListener('click', async () => {
+    if (working) return;
+    hideModeConfirm(false);
+    saveButton.hidden = false;
+    await performSave();
+  });
+  syncModeUi();
   refresh();
 }

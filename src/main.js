@@ -1,6 +1,7 @@
 import './style.css';
 import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
 import { openEditor } from './editor.js';
+import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
 import { openScanner } from './scanner.js';
 import { collectOcrPages, normalized as normalize, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
@@ -307,11 +308,36 @@ async function editPage(doc, page, isCurrent) {
   const original = await library.source(page.sourceId);
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
-  const siblings = doc.pages.filter((item) => item.sourceId === original.id);
+  const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
+  const modeChangePlan = describeModeChange(doc.pages, original.id, originalMode, originalMode === 'book' ? 'document' : 'book');
   let preservedCount = 0;
-  await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side), isCurrent,
+  let modeChangeSaved = false;
+  await openEditor({ source: original, side: page.side, isCurrent, modeChangePlan,
     async save(settings, renderSide) {
-      const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = original.settings;
+      if (settings.mode !== originalMode) {
+        const renders = [renderSide(0)];
+        if (settings.mode === 'book') renders.push(renderSide(1));
+        const rendered = await Promise.all(renders.map(async (canvas) => ({
+          image: await canvasBlob(canvas),
+          width: canvas.width,
+          height: canvas.height,
+        })));
+        const replacements = buildModeChangePages({
+          pages: doc.pages,
+          sourceId: original.id,
+          mode: settings.mode,
+          renders: rendered,
+          makeId: id,
+          savedAt: Date.now(),
+        });
+        const pages = restructurePagesForModeChange(doc.pages, original.id, replacements);
+        await saveDoc({ ...doc, pages }, { source: { ...original, settings } });
+        pageId = replacements[0]?.id;
+        preservedCount = modeChangePlan.editedPageNumbers.length + (modeChangePlan.hasPreserved ? 1 : 0);
+        modeChangeSaved = true;
+        return;
+      }
+      const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = { ...original.settings, mode: originalMode };
       const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
       const filterChanged = oldFilter !== newFilter;
       const spatialChanged = JSON.stringify(oldSpatial) !== JSON.stringify(newSpatial);
@@ -340,9 +366,13 @@ async function editPage(doc, page, isCurrent) {
       preservedCount = nextPreservedCount;
     }, onSaved() {
       render();
-      toast(preservedCount > 0
-        ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
-        : '보정을 저장했어요.');
+      toast(modeChangeSaved
+        ? (preservedCount > 0
+          ? '스캔 유형을 바꿔 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+          : '스캔 유형을 바꿔 저장했어요.')
+        : preservedCount > 0
+          ? '보정을 저장했어요. 저장한 교정 텍스트는 문자 인식 창에서 복구할 수 있어요.'
+          : '보정을 저장했어요.');
     },
   });
 }
