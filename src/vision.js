@@ -8,6 +8,7 @@ const REFUSE_SIDE = 16384;
 const REFUSE_PIXELS = 48 * 1024 * 1024;
 const HEADER_BYTES = 256 * 1024;
 const TOO_LARGE = '이 사진은 너무 커서 안전하게 열 수 없어요. 더 작은 JPG나 PNG로 저장한 뒤 다시 가져와 주세요.';
+const EDITOR_TOO_LARGE = '기존에 저장된 원본 사진이 너무 커서 이 기기에서 다시 편집할 수 없어요. 이미 보정되어 저장된 페이지의 문자 인식과 PDF·JPG·TXT 내보내기는 계속 사용할 수 있어요.';
 const CROP_ERROR = '문서 영역이 올바르지 않습니다. 네 모서리를 왼쪽 위부터 시계 방향으로, 서로 겹치지 않게 맞춰 주세요.';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -25,7 +26,22 @@ function dimensions(source) {
 
 function fit(width, height, maxSide, maxPixels = Infinity) {
   const scale = Math.min(1, maxSide / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
-  return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+  const fittedWidth = Math.max(1, Math.round(width * scale));
+  const fittedHeight = Math.max(1, Math.round(height * scale));
+  if (fittedWidth * fittedHeight <= maxPixels) return [fittedWidth, fittedHeight];
+  const shrink = Math.sqrt(maxPixels / (fittedWidth * fittedHeight));
+  let shrunkWidth = Math.max(1, Math.floor(fittedWidth * shrink));
+  let shrunkHeight = Math.max(1, Math.floor(fittedHeight * shrink));
+  const aspectRatio = width / height;
+  while (shrunkWidth * shrunkHeight > maxPixels) {
+    if (shrunkWidth === 1 && shrunkHeight === 1) break;
+    const reduceWidth = shrunkWidth === 1 ? false
+      : shrunkHeight === 1 ? true
+        : Math.abs((shrunkWidth - 1) / shrunkHeight - aspectRatio) <= Math.abs(shrunkWidth / (shrunkHeight - 1) - aspectRatio);
+    if (reduceWidth) shrunkWidth -= 1;
+    else shrunkHeight -= 1;
+  }
+  return [shrunkWidth, shrunkHeight];
 }
 
 function makeCanvas(width, height) {
@@ -205,12 +221,18 @@ export function orientedSize(width, height, orientation) {
   return { width, height };
 }
 
-export function decodePlan(info) {
+export function decodePlan(info, { allowOversizedResize = false } = {}) {
   if (!info) return { mode: 'full' };
   const { width, height } = orientedSize(info.width, info.height, info.orientation || 1);
   const side = Math.max(width, height);
   const pixels = width * height;
-  if (!(side > 0) || side > REFUSE_SIDE || pixels > REFUSE_PIXELS) return { mode: 'refuse' };
+  if (!(side > 0) || !Number.isFinite(pixels) || side > REFUSE_SIDE || pixels > REFUSE_PIXELS) {
+    if (!allowOversizedResize || info.orientationTrusted === false || !(width > 0 && height > 0) || !Number.isFinite(pixels)) {
+      return { mode: 'refuse' };
+    }
+    const [fittedWidth, fittedHeight] = fit(width, height, MAX_SOURCE_SIDE, MAX_PIXELS);
+    return { mode: 'resize-only', width: fittedWidth, height: fittedHeight };
+  }
   if (info.orientationTrusted === false) return { mode: 'full' };
   if (side > MAX_SOURCE_SIDE || pixels > MAX_PIXELS) {
     const [fittedWidth, fittedHeight] = fit(width, height, MAX_SOURCE_SIDE, MAX_PIXELS);
@@ -219,15 +241,15 @@ export function decodePlan(info) {
   return { mode: 'full' };
 }
 
-export async function decodeImage(blob) {
+export async function decodeImage(blob, { allowOversizedResize = false } = {}) {
   let plan = { mode: 'full' };
   try {
     const bytes = new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer());
-    plan = decodePlan(readImageHeader(bytes));
+    plan = decodePlan(readImageHeader(bytes), { allowOversizedResize });
   } catch {
   }
-  if (plan.mode === 'refuse') throw new Error(TOO_LARGE);
-  if (plan.mode === 'resize' && typeof createImageBitmap === 'function') {
+  if (plan.mode === 'refuse') throw new Error(allowOversizedResize ? EDITOR_TOO_LARGE : TOO_LARGE);
+  if ((plan.mode === 'resize' || plan.mode === 'resize-only') && typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(blob, {
         imageOrientation: 'from-image',
@@ -240,6 +262,7 @@ export async function decodeImage(blob) {
     } catch {
     }
   }
+  if (plan.mode === 'resize-only') throw new Error(EDITOR_TOO_LARGE);
   if (typeof createImageBitmap === 'function') {
     try {
       return await createImageBitmap(blob, { imageOrientation: 'from-image' });

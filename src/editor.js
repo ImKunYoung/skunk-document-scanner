@@ -9,7 +9,7 @@ const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경�
 const zoomPanStep = 56;
 
 export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan }) {
-  const pixels = await decodeImage(source.blob);
+  const pixels = await decodeImage(source.blob, { allowOversizedResize: true });
   if (!isCurrent()) {
     pixels.close?.();
     return;
