@@ -40,7 +40,7 @@ async function startBuiltApp(t) {
     headless: true,
   });
 
-  const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors = [];
@@ -119,7 +119,7 @@ test('editor re-clamps zoom pan offsets on window resize and normalizes Ctrl+whe
   await page.locator('.editor-dialog [data-zoom-in]').click();
   await page.locator('.editor-dialog [data-zoom-in]').click();
   await page.locator('.editor-dialog [data-zoom-in]').click();
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     await page.locator('.editor-dialog [data-pan="0,1"]').click();
   }
 
@@ -128,7 +128,7 @@ test('editor re-clamps zoom pan offsets on window resize and normalizes Ctrl+whe
   assert.ok(parsedBefore.scale >= 2.5);
   assert.ok(parsedBefore.y > 0);
 
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.setViewportSize({ width: 640, height: 420 });
   await page.waitForTimeout(100);
 
   const afterResize = await page.evaluate(() => {
@@ -144,6 +144,8 @@ test('editor re-clamps zoom pan offsets on window resize and normalizes Ctrl+whe
   });
   const parsedAfter = parseTransform(afterResize.transform);
   const expectedMaxY = Math.max(0, (afterResize.contentHeight * parsedAfter.scale - afterResize.viewportHeight) / 2);
+  assert.ok(parsedBefore.y > expectedMaxY + 0.5, `expected pre-resize pan y (${parsedBefore.y}) > new maxY (${expectedMaxY})`);
+  assert.ok(parsedAfter.y < parsedBefore.y, `expected pan y (${parsedAfter.y}) < pre-resize pan y (${parsedBefore.y})`);
   assert.ok(parsedAfter.y <= expectedMaxY + 0.5, `expected pan y (${parsedAfter.y}) <= maxY (${expectedMaxY})`);
 
   await page.locator('.crop-stage').evaluate((el) => {
