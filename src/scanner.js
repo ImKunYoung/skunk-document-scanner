@@ -328,7 +328,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus }) {
     retryFailed.hidden = failed.length === 0;
   }
 
-  async function bring(selected) {
+  async function bring(selected, { restoreRetryFocus = false } = {}) {
     const chosen = Array.from(selected ?? []);
     if (!chosen.length || busy) return;
     const { pending, skipped } = partitionImport(chosen, savedKeys);
@@ -381,6 +381,10 @@ export function openScanner({ importOnly, append, onFinish, storageStatus }) {
       });
     } finally {
       lock(false);
+      if (restoreRetryFocus && !ended && dialog.open) {
+        const target = !retryFailed.hidden && !retryFailed.disabled ? retryFailed : done;
+        if (target.isConnected && !target.disabled) target.focus();
+      }
     }
   }
 
@@ -466,7 +470,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus }) {
   importInput(files);
   if (capture) importInput(capture);
   retryFailed.addEventListener('click', () => {
-    void bring(latestFailures.map((item) => item.file));
+    void bring(latestFailures.map((item) => item.file), { restoreRetryFocus: true });
   });
   done.addEventListener('click', () => dialog.close());
   drop?.addEventListener('click', () => acknowledgeTrust(() => files.click()));
