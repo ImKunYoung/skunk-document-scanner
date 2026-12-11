@@ -18,9 +18,9 @@ async function readAsset(url, label) {
     response = await fetch(url);
     if (response.ok) return await response.arrayBuffer();
   } catch (error) {
-    throw new Error(`${label} 파일을 불러올 수 없습니다. 앱을 다시 열어 주세요.`, { cause: error });
+    throw new Error(`${label} 파일을 불러올 수 없습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`, { cause: error });
   }
-  throw new Error(`${label} 파일을 불러올 수 없습니다 (HTTP ${response.status}). 앱을 다시 열어 주세요.`);
+  throw new Error(`${label} 파일을 불러올 수 없습니다 (HTTP ${response.status}). 네트워크 연결을 확인한 뒤 다시 시도해 주세요. 미리 준비한 기능은 오프라인에서도 사용할 수 있어요.`);
 }
 
 // Tesseract.js 7.0.0's public wrapper passes the same argument to both model

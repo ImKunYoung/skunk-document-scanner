@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
@@ -298,8 +299,6 @@ function buildThirdPartyNotices(rootDir) {
   return `${lines.join('\n')}\n`;
 }
 
-// Precache the complete self-hosted app, including lazy OCR/PDF assets. Cache
-// revisions are isolated until the last tab using the previous app closes.
 export default defineConfig({
   base: './',
   build: { assetsInlineLimit: 0 },
@@ -319,24 +318,56 @@ export default defineConfig({
           'licenses/gowun-dodum.txt': fontNotice,
           'licenses/third-party-notices.txt': thirdPartyNotices,
         };
-        const files = [...new Set(['index.html', ...publicFiles, ...Object.keys(generatedAssets), ...names])];
+        const allFiles = [...new Set(['index.html', ...publicFiles, ...Object.keys(generatedAssets), ...names])];
+        const bundleEntryName = (file) => bundle[file]?.name ?? file.split('/').pop() ?? file;
+        const normalizedModulePath = (value) => String(value ?? '').replaceAll('\\', '/');
+        const isPdfChunk = (entry) => {
+          if (entry?.type !== 'chunk') return false;
+          const facade = normalizedModulePath(entry.facadeModuleId);
+          return facade.includes('pdf-lib/') || facade.includes('@pdf-lib/fontkit/') || Object.keys(entry.modules ?? {}).some((modulePath) => {
+            const normalized = normalizedModulePath(modulePath);
+            return normalized.includes('pdf-lib/') || normalized.includes('@pdf-lib/fontkit/') || normalized.includes('node_modules/pako/');
+          });
+        };
+        const optionalGroupsFor = (file) => {
+          const entry = bundle[file];
+          const name = bundleEntryName(file);
+          if (!entry) return [];
+          if (name === 'kor.traineddata.gz') return ['ocr-kor'];
+          if (name === 'eng.traineddata.gz') return ['ocr-eng'];
+          if (name === 'tesseract-core-lstm.wasm.js' || name === 'worker.min.js') return ['ocr-kor', 'ocr-eng'];
+          if (name === 'GowunDodum_400Regular.ttf' || isPdfChunk(entry)) return ['pdf-searchable'];
+          return [];
+        };
+        const optionalFiles = allFiles.filter((file) => optionalGroupsFor(file).length > 0);
+        const files = allFiles.filter((file) => !optionalFiles.includes(file));
+        const optionalGroups = { 'ocr-kor': [], 'ocr-eng': [], 'pdf-searchable': [] };
+        for (const file of optionalFiles) for (const group of optionalGroupsFor(file)) optionalGroups[group].push(file);
+        for (const [group, members] of Object.entries(optionalGroups)) {
+          if (!members.length) throw new Error(`Optional resource group "${group}" is empty`);
+        }
         const hashes = {};
-        for (const file of files) {
-          if (file.startsWith('assets/')) continue;
+        const decodedHashes = {};
+        for (const file of allFiles) {
           const entry = bundle[file];
           const data = entry
             ? (entry.type === 'asset' ? entry.source : entry.code)
             : (generatedAssets[file] ?? readFileSync(new URL(`./public/${file}`, import.meta.url)));
           hashes[file] = createHash('sha256').update(data).digest('hex');
+          if (file.endsWith('.gz')) {
+            try {
+              decodedHashes[file] = createHash('sha256').update(gunzipSync(data)).digest('hex');
+            } catch {}
+          }
         }
         const revision = createHash('sha256');
         const worker = readFileSync(new URL('./src/sw.js', import.meta.url), 'utf8');
         revision.update(worker).update(fontNotice).update(thirdPartyNotices).update(names.join('\0'));
-        for (const file of files) if (hashes[file]) revision.update(hashes[file]);
+        for (const file of allFiles) if (hashes[file]) revision.update(hashes[file]);
         this.emitFile({
           type: 'asset',
           fileName: 'sw.js',
-          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
+          source: `const REVISION = ${JSON.stringify(revision.digest('hex').slice(0, 16))};\nconst FILES = ${JSON.stringify(files)};\nconst OPTIONAL_FILES = ${JSON.stringify(optionalFiles)};\nconst OPTIONAL_GROUPS = ${JSON.stringify(optionalGroups)};\nconst DECODED_HASHES = ${JSON.stringify(decodedHashes)};\nconst HASHES = ${JSON.stringify(hashes)};\n${worker}`,
         });
       },
     },
