@@ -43,7 +43,7 @@ export function summarizeStorage(input = {}) {
     canRequestPersist: persistSupported && persisted !== true,
     offlineReady,
     supported: Boolean(estimate || usage !== null || quota !== null || persisted !== null || persistSupported),
-    nearFull: percentUsed !== null && percentUsed >= 90,
+    nearFull: percentUsed !== null && Math.round(percentUsed) >= 90,
   };
 }
 
@@ -51,7 +51,8 @@ export function storageStatusCopy(input = {}) {
   const status = summarizeStorage(input);
   let usageLabel;
   if (status.usage !== null && status.quota !== null) {
-    usageLabel = `이 출처 전체 약 ${formatStorageBytes(status.usage)} 사용 중 / 예상 한도 약 ${formatStorageBytes(status.quota)} (${Math.round(status.percentUsed)}% 사용, 남은 공간 약 ${formatStorageBytes(status.remaining)})`;
+    const percent = status.percentUsed !== null ? `${Math.round(status.percentUsed)}% 사용, ` : '';
+    usageLabel = `이 출처 전체 약 ${formatStorageBytes(status.usage)} 사용 중 / 예상 한도 약 ${formatStorageBytes(status.quota)} (${percent}남은 공간 약 ${formatStorageBytes(status.remaining)})`;
   } else if (status.usage !== null) {
     usageLabel = `이 출처 전체 약 ${formatStorageBytes(status.usage)} 사용 중이에요. 한도는 브라우저가 알려주지 않았어요.`;
   } else if (status.quota !== null) {
@@ -168,7 +169,7 @@ export function quotaFailureGuidance(kind = 'save') {
     return '저장 공간이 부족해 촬영한 사진이 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요. 이 창을 닫으면 촬영한 사진이 사라질 수 있어요. 공간을 확보한 뒤 “실패한 사진 다시 저장”을 눌러 주세요. 중요한 기존 문서는 먼저 내보내 백업하세요.';
   }
   if (kind === 'import') {
-    return '저장 공간이 부족해 실패한 사진은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요. 이 창에서는 실패한 사진을 다시 저장할 수 없으니 공간을 확보한 뒤 “실패한 파일만 다시 시도”를 눌러 주세요. 필요한 기존 문서는 먼저 내보내 백업하세요. 원본 사진 파일이 기기에 있으면 다시 선택해도 돼요.';
+    return '저장 공간이 부족해 실패한 사진은 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요. 공간을 확보한 뒤 이 창에서 “실패한 파일만 다시 시도”를 눌러 주세요. 필요한 기존 문서는 먼저 내보내 백업하세요. 원본 사진 파일이 기기에 있으면 다시 선택해도 돼요.';
   }
   return '저장 공간이 부족해 이 작업 결과가 보관함에 저장되지 않았어요. 이미 저장된 문서는 그대로 있어요. 공간을 확보한 뒤 이 화면에서 다시 시도해 주세요. 먼저 중요한 문서를 내보내 백업하고 백업이 끝난 문서만 삭제하세요. 내 보관함 위쪽에서 남은 공간을 확인할 수 있어요.';
 }
