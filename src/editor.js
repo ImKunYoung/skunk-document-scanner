@@ -8,7 +8,7 @@ const fraction = (value) => Math.max(0, Math.min(1, value));
 const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
 const zoomPanStep = 56;
 
-export async function openEditor({ source, side, sides, isCurrent, save, onSaved, modeChangePlan }) {
+export async function openEditor({ source, side, isCurrent, save, onSaved, modeChangePlan }) {
   const pixels = await decodeImage(source.blob);
   if (!isCurrent()) {
     pixels.close?.();
@@ -17,7 +17,8 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   const settings = structuredClone(source.settings);
   settings.mode = settings.mode === 'book' ? 'book' : 'document';
   settings.erasures ??= [];
-  const initial = JSON.stringify(settings);
+  const initialSettings = structuredClone(settings);
+  const initial = JSON.stringify(initialSettings);
   const hasChanges = () => JSON.stringify(settings) !== initial;
   const book = settings.mode === 'book';
   const originalMode = settings.mode;
@@ -114,11 +115,11 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
         </div>
       </div>
     </div>
-    <div class="mode-change-confirm" data-mode-confirm hidden>
-      <p data-mode-confirm-text></p>
+    <div class="mode-change-confirm" data-mode-confirm role="region" aria-labelledby="mode-confirm-text" hidden>
+      <p id="mode-confirm-text" data-mode-confirm-text></p>
       <div class="actions-row">
-        <button type="button" class="button secondary" data-mode-cancel>계속 편집</button>
-        <button type="button" class="button primary" data-mode-apply>변경하고 저장</button>
+        <button type="button" class="button secondary" data-mode-cancel aria-describedby="mode-confirm-text">계속 편집</button>
+        <button type="button" class="button primary" data-mode-apply aria-describedby="mode-confirm-text">변경하고 저장</button>
       </div>
     </div>
     <footer class="dialog-footer"><p class="inline-message" role="status"></p><div class="actions-row" data-discard-confirm hidden><button type="button" class="button secondary" data-keep-editing>계속 편집</button><button type="button" class="button danger" data-discard-changes>변경 버리기</button></div><button type="button" class="button primary" data-save>보정 저장</button></footer>`, () => {
@@ -156,7 +157,6 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   const modeConfirmText = dialog.querySelector('[data-mode-confirm-text]');
   const modeCancelButton = dialog.querySelector('[data-mode-cancel]');
   const modeApplyButton = dialog.querySelector('[data-mode-apply]');
-  let confirmingModeChange = false;
   const zoomLevel = dialog.querySelector('[data-zoom-level]');
   const zoomOutButton = dialog.querySelector('[data-zoom-out]');
   const zoomInButton = dialog.querySelector('[data-zoom-in]');
@@ -296,7 +296,6 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   }
 
   function hideModeConfirm(restoreSave = true) {
-    confirmingModeChange = false;
     modeConfirm.hidden = true;
     if (restoreSave) saveButton.hidden = false;
   }
@@ -306,7 +305,6 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     modeConfirmText.textContent = plan
       ? plan.confirmText
       : '스캔 유형을 바꾸면 이 사진의 페이지 수와 순서가 바뀌어요. 계속 편집하면 기존 페이지는 그대로 남아요.';
-    confirmingModeChange = true;
     modeConfirm.hidden = false;
     saveButton.hidden = true;
     modeCancelButton.focus();
@@ -337,6 +335,10 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
       settings.straighten ??= true;
       settings.erasures = rebindSpreadErasures(pixels, settings);
     } else {
+      for (const key of ['split', 'spreadTurns', 'straighten']) {
+        if (Object.hasOwn(initialSettings, key)) settings[key] = initialSettings[key];
+        else delete settings[key];
+      }
       settings.erasures = settings.erasures.map((spot) => (spot ? { ...spot, side: 0 } : spot));
       activeSide = 0;
     }
@@ -344,7 +346,11 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     const sideSelect = dialog.querySelector('[data-side]');
     if (sideSelect) sideSelect.value = String(activeSide);
     showTab('result');
-    announce(nextMode === 'book' ? '책 모드로 바꿔 왼쪽·오른쪽 두 장 미리보기를 보여줘요.' : '문서 모드로 바꿔 한 장 미리보기를 보여줘요.');
+    const modeMessage = nextMode === 'book'
+      ? '책 모드로 바꿔 왼쪽·오른쪽 두 장 미리보기를 보여줘요.'
+      : '문서 모드로 바꿔 한 장 미리보기를 보여줘요.';
+    const plan = planForMode();
+    announce(plan ? `${modeMessage} ${plan.summaryText}` : modeMessage);
   }
 
   function setDiscardPrompt(open) {

@@ -308,12 +308,11 @@ async function editPage(doc, page, isCurrent) {
   const original = await library.source(page.sourceId);
   if (!isCurrent()) return;
   if (!original) throw new Error('원본 사진을 찾지 못했어요.');
-  const siblings = doc.pages.filter((item) => item.sourceId === original.id);
   const originalMode = original.settings.mode === 'book' ? 'book' : 'document';
   const modeChangePlan = describeModeChange(doc.pages, original.id, originalMode, originalMode === 'book' ? 'document' : 'book');
   let preservedCount = 0;
   let modeChangeSaved = false;
-  await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side), isCurrent, modeChangePlan,
+  await openEditor({ source: original, side: page.side, isCurrent, modeChangePlan,
     async save(settings, renders) {
       if (settings.mode !== originalMode) {
         const rendered = await Promise.all(renders.map(async (canvas) => ({
@@ -332,7 +331,7 @@ async function editPage(doc, page, isCurrent) {
         const pages = restructurePagesForModeChange(doc.pages, original.id, replacements);
         await saveDoc({ ...doc, pages }, { source: { ...original, settings } });
         pageId = replacements[0]?.id;
-        preservedCount = modeChangePlan.editedPageNumbers.length;
+        preservedCount = modeChangePlan.editedPageNumbers.length + (modeChangePlan.hasPreserved ? 1 : 0);
         modeChangeSaved = true;
         return;
       }

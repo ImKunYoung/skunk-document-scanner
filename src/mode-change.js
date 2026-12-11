@@ -8,26 +8,69 @@ function sideLabel(side) {
   return side === 1 ? '오른쪽 페이지' : '왼쪽 페이지';
 }
 
+function mergePreservedEntries(entries, savedAt) {
+  if (entries.length === 0) return null;
+  if (entries.length === 1) {
+    const [only] = entries;
+    return only.isCurrent ? preservedEditedOcr(only.ocr, 'edit', savedAt) : { ...only.preserved };
+  }
+  const hasCurrent = entries.some((entry) => entry.isCurrent);
+  const reasons = new Set(entries.map((entry) => entry.reason).filter(Boolean));
+  const reason = hasCurrent ? 'edit' : (reasons.size === 1 ? [...reasons][0] : 'mixed');
+  return {
+    text: entries.map((entry) => `${entry.label}\n${entry.text}`).join('\n\n'),
+    reason,
+    savedAt,
+  };
+}
+
 function combinedPreserved(bySide, savedAt) {
-  const edited = bySide.filter((page) => isEditedOcr(page.ocr));
-  if (edited.length === 1) return preservedEditedOcr(edited[0].ocr, 'edit', savedAt);
-  if (edited.length > 1) {
-    return {
-      text: edited.map((page) => `${sideLabel(page.side)} 교정본\n${page.ocr?.text ?? ''}`).join('\n\n'),
-      reason: 'edit',
-      savedAt,
-    };
+  const entries = [];
+  for (const page of bySide) {
+    if (isEditedOcr(page.ocr)) {
+      entries.push({
+        label: `${sideLabel(page.side)} 교정본`,
+        text: page.ocr?.text ?? '',
+        reason: 'edit',
+        ocr: page.ocr,
+        isCurrent: true,
+      });
+    }
+    if (page.preservedOcr) {
+      entries.push({
+        label: `${sideLabel(page.side)} 이전 보관본`,
+        text: page.preservedOcr.text ?? '',
+        reason: page.preservedOcr.reason,
+        preserved: page.preservedOcr,
+        isCurrent: false,
+      });
+    }
   }
-  const preserved = bySide.filter((page) => page.preservedOcr);
-  if (preserved.length === 1) return { ...preserved[0].preservedOcr };
-  if (preserved.length > 1) {
-    return {
-      text: preserved.map((page) => `${sideLabel(page.side)} 교정본\n${page.preservedOcr.text ?? ''}`).join('\n\n'),
+  return mergePreservedEntries(entries, savedAt);
+}
+
+function splitPreserved(sourcePage, savedAt) {
+  if (!sourcePage) return null;
+  const entries = [];
+  if (isEditedOcr(sourcePage.ocr)) {
+    entries.push({
+      label: '현재 교정본',
+      text: sourcePage.ocr?.text ?? '',
       reason: 'edit',
-      savedAt,
-    };
+      ocr: sourcePage.ocr,
+      isCurrent: true,
+    });
   }
-  return null;
+  if (sourcePage.preservedOcr) {
+    entries.push({
+      label: '이전 보관본',
+      text: sourcePage.preservedOcr.text ?? '',
+      reason: sourcePage.preservedOcr.reason,
+      preserved: sourcePage.preservedOcr,
+      isCurrent: false,
+    });
+  }
+  return mergePreservedEntries(entries, savedAt);
 }
 
 export function describeModeChange(pages, sourceId, fromMode, toMode) {
@@ -46,11 +89,14 @@ export function describeModeChange(pages, sourceId, fromMode, toMode) {
   const orderText = to === 'book'
     ? `${firstPageNumber}페이지가 왼쪽·오른쪽 두 장으로 나뉘어 ${firstPageNumber}페이지와 ${firstPageNumber + 1}페이지 자리에 순서대로 들어가요.${hasFollowing ? ' 뒤의 페이지는 한 장씩 뒤로 밀려요.' : ''}`
     : `${pageList(pageNumbers)}가 ${firstPageNumber}페이지 자리에 한 장으로 합쳐져요.${hasFollowing ? ' 뒤의 페이지는 앞으로 당겨져요.' : ''}`;
-  const preservedText = editedPageNumbers.length
-    ? `${pageList(editedPageNumbers)}에 저장한 교정본은 ${to === 'book' ? '왼쪽 페이지' : '합쳐진 페이지'}의 보관본으로 남아 문자 인식 창에서 복구할 수 있어요.`
-    : hasPreserved
-      ? '이전에 보관해 둔 교정본은 새 페이지의 보관본으로 남아 문자 인식 창에서 복구할 수 있어요.'
-      : '영향받는 교정본은 없어요.';
+  const targetPlace = to === 'book' ? '왼쪽 페이지' : '합쳐진 페이지';
+  const preservedText = editedPageNumbers.length && hasPreserved
+    ? `${pageList(editedPageNumbers)}에 저장한 교정본과 이전에 보관해 둔 교정본은 모두 ${targetPlace}의 보관본으로 합쳐져 남아 문자 인식 창에서 복구할 수 있어요.`
+    : editedPageNumbers.length
+      ? `${pageList(editedPageNumbers)}에 저장한 교정본은 ${targetPlace}의 보관본으로 남아 문자 인식 창에서 복구할 수 있어요.`
+      : hasPreserved
+        ? '이전에 보관해 둔 교정본은 새 페이지의 보관본으로 남아 문자 인식 창에서 복구할 수 있어요.'
+        : '영향받는 교정본은 없어요.';
   const automaticText = hasAutomaticText
     ? '자동으로 인식한 텍스트는 새 페이지에 맞지 않아 지워지므로, 저장 후 문자 인식을 다시 실행해 주세요.'
     : '';
@@ -63,6 +109,7 @@ export function describeModeChange(pages, sourceId, fromMode, toMode) {
     firstPageNumber,
     pageNumbers,
     editedPageNumbers,
+    hasPreserved,
     orderText,
     preservedText,
     automaticText,
@@ -75,18 +122,9 @@ export function buildModeChangePages({ pages, sourceId, mode, renders, makeId, s
   const bySide = pages
     .filter((page) => page.sourceId === sourceId)
     .sort((a, b) => (a.side ?? 0) - (b.side ?? 0));
-  let preservedList;
-  if (mode === 'book') {
-    const sourcePage = bySide[0];
-    const leftPreserved = !sourcePage
-      ? null
-      : isEditedOcr(sourcePage.ocr)
-        ? preservedEditedOcr(sourcePage.ocr, 'edit', savedAt)
-        : (sourcePage.preservedOcr ?? null);
-    preservedList = [leftPreserved, null];
-  } else {
-    preservedList = [combinedPreserved(bySide, savedAt)];
-  }
+  const preservedList = mode === 'book'
+    ? [splitPreserved(bySide[0], savedAt), null]
+    : [combinedPreserved(bySide, savedAt)];
   return renders.map((render, side) => ({
     id: makeId(),
     sourceId,

@@ -161,6 +161,107 @@ test('buildModeChangePages keeps a single edited text when merging and ignores a
   assert.deepEqual(merged.preservedOcr, { text: '유일한 교정본', reason: 'edit', savedAt: 77 });
 });
 
+test('buildModeChangePages keeps prior preserved text alongside edited text when merging', () => {
+  const pages = [
+    plainPage('left', 'target', 0, {
+      ocr: { text: '왼쪽 자동 인식', lines: [], edited: false },
+      preservedOcr: { text: '왼쪽 이전 교정본', reason: 'recognize', savedAt: 10 },
+    }),
+    editedPage('right', 'target', 1, '오른쪽 교정본'),
+  ];
+  const plan = describeModeChange(pages, 'target', 'book', 'document');
+  assert.match(plan.preservedText, /2페이지에 저장한 교정본과 이전에 보관해 둔 교정본은 모두 합쳐진 페이지의 보관본으로 합쳐져 남아/);
+  const [merged] = buildModeChangePages({
+    pages,
+    sourceId: 'target',
+    mode: 'document',
+    renders: [{ image: 'merged', width: 90, height: 70 }],
+    makeId: () => 'merged-id',
+    savedAt: 88,
+  });
+  assert.deepEqual(merged.preservedOcr, {
+    text: '왼쪽 페이지 이전 보관본\n왼쪽 이전 교정본\n\n오른쪽 페이지 교정본\n오른쪽 교정본',
+    reason: 'edit',
+    savedAt: 88,
+  });
+});
+
+test('buildModeChangePages preserves both edited texts and prior preserved text when merging', () => {
+  const pages = [
+    editedPage('left', 'target', 0, '왼쪽 현재 교정본', {
+      preservedOcr: { text: '왼쪽 이전 보관본', reason: 'restore', savedAt: 12 },
+    }),
+    editedPage('right', 'target', 1, '오른쪽 현재 교정본'),
+  ];
+  const [merged] = buildModeChangePages({
+    pages,
+    sourceId: 'target',
+    mode: 'document',
+    renders: [{ image: 'merged', width: 90, height: 70 }],
+    makeId: () => 'merged-id',
+    savedAt: 99,
+  });
+  assert.deepEqual(merged.preservedOcr, {
+    text: '왼쪽 페이지 교정본\n왼쪽 현재 교정본\n\n왼쪽 페이지 이전 보관본\n왼쪽 이전 보관본\n\n오른쪽 페이지 교정본\n오른쪽 현재 교정본',
+    reason: 'edit',
+    savedAt: 99,
+  });
+});
+
+test('buildModeChangePages preserves both edited text and prior preserved text when splitting', () => {
+  const pages = [
+    editedPage('doc', 'target', 0, '현재 교정본', {
+      preservedOcr: { text: '이전 보관본', reason: 'recognize', savedAt: 15 },
+    }),
+  ];
+  const plan = describeModeChange(pages, 'target', 'document', 'book');
+  assert.match(plan.preservedText, /1페이지에 저장한 교정본과 이전에 보관해 둔 교정본은 모두 왼쪽 페이지의 보관본으로 합쳐져 남아/);
+  const [left, right] = buildModeChangePages({
+    pages,
+    sourceId: 'target',
+    mode: 'book',
+    renders: [{ image: 'left', width: 1, height: 1 }, { image: 'right', width: 1, height: 1 }],
+    makeId: () => 'split-id',
+    savedAt: 101,
+  });
+  assert.deepEqual(left.preservedOcr, {
+    text: '현재 교정본\n현재 교정본\n\n이전 보관본\n이전 보관본',
+    reason: 'edit',
+    savedAt: 101,
+  });
+  assert.equal(right.preservedOcr, null);
+});
+
+test('buildModeChangePages keeps identical preserved reason and marks mixed reasons when merging only preserved entries', () => {
+  const sameReasonPages = [
+    plainPage('left', 'target', 0, { preservedOcr: { text: '왼쪽 보관본', reason: 'recognize', savedAt: 10 } }),
+    plainPage('right', 'target', 1, { preservedOcr: { text: '오른쪽 보관본', reason: 'recognize', savedAt: 20 } }),
+  ];
+  const [sameMerged] = buildModeChangePages({
+    pages: sameReasonPages,
+    sourceId: 'target',
+    mode: 'document',
+    renders: [{ image: 'merged', width: 90, height: 70 }],
+    makeId: () => 'same-id',
+    savedAt: 111,
+  });
+  assert.equal(sameMerged.preservedOcr.reason, 'recognize');
+
+  const mixedReasonPages = [
+    plainPage('left', 'target', 0, { preservedOcr: { text: '왼쪽 보관본', reason: 'recognize', savedAt: 10 } }),
+    plainPage('right', 'target', 1, { preservedOcr: { text: '오른쪽 보관본', reason: 'restore', savedAt: 20 } }),
+  ];
+  const [mixedMerged] = buildModeChangePages({
+    pages: mixedReasonPages,
+    sourceId: 'target',
+    mode: 'document',
+    renders: [{ image: 'merged', width: 90, height: 70 }],
+    makeId: () => 'mixed-id',
+    savedAt: 112,
+  });
+  assert.equal(mixedMerged.preservedOcr.reason, 'mixed');
+});
+
 test('restructurePagesForModeChange replaces only source pages at the first source position', () => {
   const first = plainPage('a', 'other', 0);
   const left = plainPage('b', 'target', 0);
@@ -468,6 +569,48 @@ test('stored book original can change to a single document page with preview, co
   assert.match(preserved, /왼쪽 페이지 교정본\n왼쪽 펼침 교정본/);
   assert.match(preserved, /오른쪽 페이지 교정본\n오른쪽 펼침 교정본/);
   await mergedOcr.getByRole('button', { name: '닫기' }).click();
+
+  assert.deepEqual(externalRequests, []);
+  assert.deepEqual(errors, []);
+});
+
+test('switching document to book and back leaves no dirty state, keeps edited OCR intact, and exposes mode confirmation accessibility', { timeout: 90_000 }, async (t) => {
+  const { browser, origin } = await startApp(t);
+  const fixtures = await createFixtures(browser);
+  const { page, errors, externalRequests } = await openScenario(browser, origin, t);
+
+  await importDocument(page, fixtures.single);
+  await page.getByRole('heading', { name: 'single' }).waitFor();
+  await saveEditedText(page, '왕복 테스트 교정본');
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const editor = page.getByRole('dialog');
+  await waitForPreviewRender(page, () => editor.getByText('책 · 두 장', { exact: true }).click());
+  const statusText = await editor.locator('[data-editor-status]').textContent();
+  assert.match(statusText, /1페이지가 왼쪽·오른쪽 두 장으로 나뉘어/);
+
+  await editor.getByRole('button', { name: '보정 저장' }).click();
+  const confirmPanel = editor.locator('[data-mode-confirm]');
+  await confirmPanel.waitFor({ state: 'visible' });
+  assert.equal(await editor.locator('[data-mode-cancel]').getAttribute('aria-describedby'), 'mode-confirm-text');
+  assert.equal(await editor.locator('[data-mode-apply]').getAttribute('aria-describedby'), 'mode-confirm-text');
+  await editor.getByRole('button', { name: '계속 편집' }).click();
+
+  await waitForPreviewRender(page, () => editor.getByText('문서 · 한 장', { exact: true }).click());
+  assert.equal(await editor.locator('[data-book-controls]').isHidden(), true);
+  await editor.getByRole('button', { name: '닫기' }).click();
+  await editor.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  await waitForPreviewRender(page, () => editor.getByText('책 · 두 장', { exact: true }).click());
+  await waitForPreviewRender(page, () => editor.getByText('문서 · 한 장', { exact: true }).click());
+  await editor.getByRole('button', { name: '보정 저장' }).click();
+  await editor.waitFor({ state: 'hidden' });
+
+  const ocrAfter = await openOcr(page);
+  assert.equal(await ocrAfter.getByLabel('현재 페이지 텍스트').inputValue(), '왕복 테스트 교정본');
+  assert.equal(await ocrAfter.locator('[data-preserved-panel]').isVisible(), false);
+  await ocrAfter.getByRole('button', { name: '닫기' }).click();
 
   assert.deepEqual(externalRequests, []);
   assert.deepEqual(errors, []);
