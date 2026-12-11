@@ -1,10 +1,12 @@
 import { decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
+import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom } from './zoom.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
 const fraction = (value) => Math.max(0, Math.min(1, value));
 const DISCARD_WARNING = '저장하지 않은 보정 내용이 있어요. 변경을 버리고 닫을까요?';
+const zoomPanStep = 56;
 
 export async function openEditor({ source, side, sides, isCurrent, save, onSaved }) {
   const pixels = await decodeImage(source.blob);
@@ -30,6 +32,8 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
   let autoSplit;
+  let editorPanDrag = null;
+  const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
 
   const dialog = openDialog('editor-dialog', `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -39,13 +43,26 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
           <button type="button" data-tab="crop" aria-pressed="true">테두리</button>
           <button type="button" data-tab="result" aria-pressed="false">미리보기</button>
         </div>
-        <div class="crop-stage"><div class="source-sheet">
+        <div class="zoom-tools editor-zoom-tools" role="group" aria-label="편집 화면 확대">
+          <button type="button" class="icon-button" data-zoom-out aria-label="축소" disabled>${icon('zoom-out')}</button>
+          <span class="zoom-level" data-zoom-level aria-live="polite">100%</span>
+          <button type="button" class="icon-button" data-zoom-in aria-label="확대">${icon('zoom-in')}</button>
+          <button type="button" class="button secondary zoom-fit-button" data-zoom-fit disabled>${icon('fit')}화면 맞춤</button>
+          <span class="zoom-tools" role="group" aria-label="확대한 화면 이동">
+            <button type="button" class="icon-button" data-pan="0,-1" aria-label="위로 이동" disabled>${icon('up')}</button>
+            <button type="button" class="icon-button" data-pan="0,1" aria-label="아래로 이동" disabled>${icon('down')}</button>
+            <button type="button" class="icon-button" data-pan="-1,0" aria-label="왼쪽으로 이동" disabled>${icon('left')}</button>
+            <button type="button" class="icon-button" data-pan="1,0" aria-label="오른쪽으로 이동" disabled>${icon('right')}</button>
+          </span>
+        </div>
+        <div class="crop-stage" tabindex="0" role="group" aria-label="원본 사진 확대 보기" aria-describedby="editor-zoom-hint"><div class="source-sheet">
           <svg class="crop-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon/></svg>
           ${cornerNames.map((name, index) => `<button type="button" class="corner-handle" aria-label="${name} 모서리" aria-pressed="${index === 0}" data-corner="${index}"></button>`).join('')}
         </div></div>
-        <div class="result-stage" aria-label="보정 결과" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
+        <div class="result-stage" tabindex="0" role="group" aria-label="보정 결과" aria-describedby="editor-zoom-hint" hidden><div class="result-sheet"><button type="button" class="erase-target" data-erase-target aria-label="지울 위치, 방향키로 이동하고 Enter로 지우기" aria-description="가로 50%, 세로 50%" hidden></button></div></div>
         <p class="editor-hint" data-crop-hint>모서리를 끌거나, 모서리를 선택해 방향키·이동 버튼으로 테두리에 맞춰 주세요.</p>
         <p class="editor-hint" data-result-hint hidden>저장 전 스캔 결과를 확인하세요.</p>
+        <p class="sr-only" id="editor-zoom-hint">확대 버튼이나 더하기 키로 확대하고, 방향키나 끌기로 이동하며, 0 키나 화면 맞춤 버튼으로 돌아가세요. 확대해도 모서리, 지울 위치, 저장 좌표는 달라지지 않습니다.</p>
         <p class="sr-only" data-editor-status aria-live="polite" aria-atomic="true"></p>
       </div>
       <div class="edit-controls">
@@ -117,6 +134,124 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
   const undo = dialog.querySelector('[data-undo]');
   const radius = dialog.querySelector('[data-radius]');
   const splitInput = dialog.querySelector('[data-split]');
+  const zoomLevel = dialog.querySelector('[data-zoom-level]');
+  const zoomOutButton = dialog.querySelector('[data-zoom-out]');
+  const zoomInButton = dialog.querySelector('[data-zoom-in]');
+  const zoomFitButton = dialog.querySelector('[data-zoom-fit]');
+  const panButtons = [...dialog.querySelectorAll('[data-pan]')];
+
+  function stageForZoom(name) {
+    return name === 'crop' ? crop : result;
+  }
+
+  function sheetForZoom(name) {
+    return name === 'crop' ? sourceSheet : resultSheet;
+  }
+
+  function updateZoomToolbar() {
+    const state = zooms[tab];
+    zoomLevel.textContent = formatZoom(state.scale);
+    zoomOutButton.disabled = state.scale <= 1;
+    zoomInButton.disabled = state.scale >= maxZoom;
+    zoomFitButton.disabled = state.scale <= 1;
+    for (const button of panButtons) button.disabled = state.scale <= 1;
+  }
+
+  function applyEditorZoom(name) {
+    const state = zooms[name];
+    const stage = stageForZoom(name);
+    const sheet = sheetForZoom(name);
+    state.scale = clampZoom(state.scale);
+    if (state.scale <= 1) {
+      state.scale = 1;
+      state.x = 0;
+      state.y = 0;
+    } else if (sheet.offsetWidth && sheet.offsetHeight && stage.clientWidth && stage.clientHeight) {
+      const style = getComputedStyle(stage);
+      const pan = clampedPan(state, {
+        contentWidth: sheet.offsetWidth,
+        contentHeight: sheet.offsetHeight,
+        viewportWidth: stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        viewportHeight: stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+        scale: state.scale,
+      });
+      state.x = pan.x;
+      state.y = pan.y;
+    }
+    sheet.style.transform = state.scale === 1 ? '' : `translate(${state.x}px, ${state.y}px) scale(${state.scale})`;
+    sheet.style.setProperty('--zoom-inverse', String(1 / state.scale));
+    stage.classList.toggle('zoomed', state.scale > 1);
+    if (name === tab) updateZoomToolbar();
+  }
+
+  function applyEditorZooms() {
+    applyEditorZoom('crop');
+    applyEditorZoom('result');
+  }
+
+  function setEditorZoom(name, scale) {
+    zooms[name].scale = clampZoom(scale);
+    applyEditorZoom(name);
+  }
+
+  function stepEditorZoom(name, direction) {
+    setEditorZoom(name, nextZoom(zooms[name].scale, direction));
+  }
+
+  function panEditorZoom(name, dx, dy) {
+    const state = zooms[name];
+    if (state.scale <= 1) return;
+    state.x += dx;
+    state.y += dy;
+    applyEditorZoom(name);
+  }
+
+  function fitEditorZoom(name) {
+    zooms[name] = { scale: 1, x: 0, y: 0 };
+    applyEditorZoom(name);
+  }
+
+  function handleStageZoomKey(event, name) {
+    if (event.target !== event.currentTarget) return;
+    const directions = { ArrowUp: [0, -zoomPanStep], ArrowDown: [0, zoomPanStep], ArrowLeft: [-zoomPanStep, 0], ArrowRight: [zoomPanStep, 0] };
+    const direction = directions[event.key];
+    if (direction) {
+      event.preventDefault();
+      panEditorZoom(name, direction[0], direction[1]);
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      stepEditorZoom(name, 1);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      stepEditorZoom(name, -1);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      fitEditorZoom(name);
+    }
+  }
+
+  function startStagePan(event, name) {
+    if (working || zooms[name].scale <= 1 || event.button !== 0) return;
+    if (event.target.closest?.('button')) return;
+    if (name === 'result' && erase) return;
+    editorPanDrag = { name, pointerId: event.pointerId, stage: stageForZoom(name), startX: event.clientX, startY: event.clientY, originX: zooms[name].x, originY: zooms[name].y };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    event.currentTarget.classList.add('dragging');
+  }
+
+  function moveStagePan(event) {
+    if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
+    const state = zooms[editorPanDrag.name];
+    state.x = editorPanDrag.originX + event.clientX - editorPanDrag.startX;
+    state.y = editorPanDrag.originY + event.clientY - editorPanDrag.startY;
+    applyEditorZoom(editorPanDrag.name);
+  }
+
+  function endStagePan(event) {
+    if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
+    editorPanDrag.stage.classList.remove('dragging');
+    editorPanDrag = null;
+  }
 
   const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
   const effectiveSettings = () => (book && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
@@ -236,6 +371,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     resultSheet.querySelector('canvas')?.remove();
     saveButton.disabled = true;
     syncEraserTarget(false);
+    applyEditorZooms();
   }
 
   function applyErasure(x, y) {
@@ -287,6 +423,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
         else warning.textContent = '';
         saveButton.disabled = false;
         syncEraserTarget(false);
+        applyEditorZooms();
       } catch (error) {
         failEdit(error);
       }
@@ -301,6 +438,7 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     dialog.querySelector('[data-crop-hint]').hidden = crop.hidden;
     dialog.querySelector('[data-result-hint]').hidden = result.hidden;
     for (const button of dialog.querySelectorAll('[data-tab]')) button.setAttribute('aria-pressed', String(button.dataset.tab === next));
+    updateZoomToolbar();
     refresh();
   }
 
@@ -346,10 +484,35 @@ export async function openEditor({ source, side, sides, isCurrent, save, onSaved
     applyErasure((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
   });
 
+  crop.addEventListener('keydown', (event) => handleStageZoomKey(event, 'crop'));
+  result.addEventListener('keydown', (event) => handleStageZoomKey(event, 'result'));
+  crop.addEventListener('pointerdown', (event) => startStagePan(event, 'crop'));
+  result.addEventListener('pointerdown', (event) => startStagePan(event, 'result'));
+  crop.addEventListener('pointermove', moveStagePan);
+  result.addEventListener('pointermove', moveStagePan);
+  crop.addEventListener('pointerup', endStagePan);
+  result.addEventListener('pointerup', endStagePan);
+  crop.addEventListener('pointercancel', endStagePan);
+  result.addEventListener('pointercancel', endStagePan);
+  for (const [stage, name] of [[crop, 'crop'], [result, 'result']]) {
+    stage.addEventListener('wheel', (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      setEditorZoom(name, zooms[name].scale * Math.exp(-event.deltaY * 0.0015));
+    }, { passive: false });
+  }
+
   dialog.addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button || working) return;
     if (button.dataset.tab) showTab(button.dataset.tab);
+    else if (button.hasAttribute('data-zoom-in')) stepEditorZoom(tab, 1);
+    else if (button.hasAttribute('data-zoom-out')) stepEditorZoom(tab, -1);
+    else if (button.hasAttribute('data-zoom-fit')) fitEditorZoom(tab);
+    else if (button.dataset.pan) {
+      const [dx, dy] = button.dataset.pan.split(',').map(Number);
+      panEditorZoom(tab, dx * zoomPanStep, dy * zoomPanStep);
+    }
     else if (button.dataset.selectCorner != null) selectCorner(Number(button.dataset.selectCorner), true);
     else if (button.dataset.nudge) {
       const [dx, dy] = button.dataset.nudge.split(',').map(Number);

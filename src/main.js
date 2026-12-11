@@ -6,6 +6,7 @@ import { collectOcrPages, normalized as normalize, openLibrary, searchExcerpts }
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { documentView, frame, libraryResults, libraryView } from './views.js';
 import { canvasBlob, decodeImage, detectDocument, fullCorners, renderPages } from './vision.js';
+import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom } from './zoom.js';
 
 const app = document.querySelector('#app');
 app.dataset.booted = '1';
@@ -30,6 +31,10 @@ let historyPop = false;
 let explicitClose = false;
 let privateLabel = '이 기기에 저장';
 let toastTimer;
+let pageZoom = { scale: 1, x: 0, y: 0 };
+let pageZoomPageId;
+let pagePanDrag = null;
+const pagePanStep = 56;
 
 function toast(text) {
   clearTimeout(toastTimer);
@@ -113,11 +118,69 @@ function showLocal() {
   for (const node of app.querySelectorAll('[data-local]')) node.textContent = privateLabel;
 }
 
+function applyPageZoom() {
+  const viewport = app.querySelector('[data-page-viewport]');
+  const image = viewport?.querySelector('img');
+  if (!viewport || !image) return;
+  const page = current().page;
+  if (pageZoomPageId !== page?.id) {
+    pageZoom = { scale: 1, x: 0, y: 0 };
+    pageZoomPageId = page?.id;
+  }
+  pageZoom.scale = clampZoom(pageZoom.scale);
+  if (pageZoom.scale <= 1) {
+    pageZoom.scale = 1;
+    pageZoom.x = 0;
+    pageZoom.y = 0;
+  } else if (image.offsetWidth && image.offsetHeight) {
+    const style = getComputedStyle(viewport);
+    const pan = clampedPan(pageZoom, {
+      contentWidth: image.offsetWidth,
+      contentHeight: image.offsetHeight,
+      viewportWidth: viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      viewportHeight: viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+      scale: pageZoom.scale,
+    });
+    pageZoom.x = pan.x;
+    pageZoom.y = pan.y;
+  }
+  image.style.transform = pageZoom.scale === 1 ? '' : `translate(${pageZoom.x}px, ${pageZoom.y}px) scale(${pageZoom.scale})`;
+  viewport.classList.toggle('zoomed', pageZoom.scale > 1);
+  const level = app.querySelector('[data-zoom-level]');
+  if (level) level.textContent = formatZoom(pageZoom.scale);
+  const states = [
+    ['zoom-out', pageZoom.scale > 1],
+    ['zoom-fit', pageZoom.scale > 1],
+    ['zoom-in', pageZoom.scale < maxZoom],
+    ['pan-up', pageZoom.scale > 1],
+    ['pan-down', pageZoom.scale > 1],
+    ['pan-left', pageZoom.scale > 1],
+    ['pan-right', pageZoom.scale > 1],
+  ];
+  for (const [action, enabled] of states) {
+    const button = app.querySelector(`[data-action="${action}"]`);
+    if (button) button.disabled = !enabled;
+  }
+}
+
+function setPageZoom(scale) {
+  pageZoom.scale = clampZoom(scale);
+  applyPageZoom();
+}
+
+function panPageZoom(dx, dy) {
+  if (pageZoom.scale <= 1) return;
+  pageZoom.x += dx;
+  pageZoom.y += dy;
+  applyPageZoom();
+}
+
 function render() {
   const { doc, page } = current();
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {
     media((imageURL) => { app.innerHTML = frame(documentView(doc, page, imageURL), false); });
+    applyPageZoom();
   } else {
     app.innerHTML = frame(libraryView(query, sort), true);
     refreshResults();
@@ -299,6 +362,13 @@ app.addEventListener('click', async (event) => {
         input.focus();
         break;
       }
+      case 'zoom-in': setPageZoom(nextZoom(pageZoom.scale, 1)); break;
+      case 'zoom-out': setPageZoom(nextZoom(pageZoom.scale, -1)); break;
+      case 'zoom-fit': setPageZoom(1); break;
+      case 'pan-up': panPageZoom(0, -pagePanStep); break;
+      case 'pan-down': panPageZoom(0, pagePanStep); break;
+      case 'pan-left': panPageZoom(-pagePanStep, 0); break;
+      case 'pan-right': panPageZoom(pagePanStep, 0); break;
       case 'edit': {
         if (pendingEditor?.() || routeId() !== doc.id) break;
         const generation = navigation;
@@ -365,6 +435,54 @@ app.addEventListener('change', (event) => {
     sort = event.target.value;
     refreshResults();
   }
+});
+app.addEventListener('keydown', (event) => {
+  const viewport = event.target.closest?.('[data-page-viewport]');
+  if (!viewport || event.target !== viewport) return;
+  const directions = { ArrowUp: [0, -pagePanStep], ArrowDown: [0, pagePanStep], ArrowLeft: [-pagePanStep, 0], ArrowRight: [pagePanStep, 0] };
+  const direction = directions[event.key];
+  if (direction) {
+    event.preventDefault();
+    panPageZoom(direction[0], direction[1]);
+  } else if (event.key === '+' || event.key === '=') {
+    event.preventDefault();
+    setPageZoom(nextZoom(pageZoom.scale, 1));
+  } else if (event.key === '-' || event.key === '_') {
+    event.preventDefault();
+    setPageZoom(nextZoom(pageZoom.scale, -1));
+  } else if (event.key === '0') {
+    event.preventDefault();
+    setPageZoom(1);
+  }
+});
+app.addEventListener('wheel', (event) => {
+  if (!event.target.closest?.('[data-page-viewport]') || !(event.ctrlKey || event.metaKey)) return;
+  event.preventDefault();
+  setPageZoom(pageZoom.scale * Math.exp(-event.deltaY * 0.0015));
+}, { passive: false });
+app.addEventListener('pointerdown', (event) => {
+  if (pageZoom.scale <= 1 || event.button !== 0) return;
+  const viewport = event.target.closest?.('[data-page-viewport]');
+  if (!viewport || event.target.closest('button')) return;
+  pagePanDrag = { pointerId: event.pointerId, viewport, startX: event.clientX, startY: event.clientY, originX: pageZoom.x, originY: pageZoom.y };
+  viewport.setPointerCapture?.(event.pointerId);
+  viewport.classList.add('dragging');
+});
+app.addEventListener('pointermove', (event) => {
+  if (!pagePanDrag || event.pointerId !== pagePanDrag.pointerId) return;
+  pageZoom.x = pagePanDrag.originX + event.clientX - pagePanDrag.startX;
+  pageZoom.y = pagePanDrag.originY + event.clientY - pagePanDrag.startY;
+  applyPageZoom();
+});
+function endPagePan(event) {
+  if (!pagePanDrag || event.pointerId !== pagePanDrag.pointerId) return;
+  pagePanDrag.viewport.classList.remove('dragging');
+  pagePanDrag = null;
+}
+app.addEventListener('pointerup', endPagePan);
+app.addEventListener('pointercancel', endPagePan);
+window.addEventListener('resize', () => {
+  if (app.querySelector('[data-page-viewport]')) applyPageZoom();
 });
 window.addEventListener('popstate', async () => {
   if (!summaries) return;
