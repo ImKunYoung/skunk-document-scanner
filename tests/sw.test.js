@@ -104,8 +104,8 @@ test('service worker serves app shell only for entry URLs, serves precached stat
     'NOTICES_TXT',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt?x=1` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}licenses/third-party-notices.txt?x=1` }),
+    'NOTICES_TXT',
   );
   assert.equal(
     await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}scan.svg#fragment` }),
@@ -116,8 +116,8 @@ test('service worker serves app shell only for entry URLs, serves precached stat
     'SCAN_SVG',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'no-cors', url: `${scope}scan.svg?v=2` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'no-cors', url: `${scope}scan.svg?v=2` }),
+    'SCAN_SVG',
   );
   assert.equal(
     dispatch({ method: 'GET', mode: 'navigate', url: `${scope}not-found` }),
@@ -180,8 +180,8 @@ test('service worker serves app shell and precached static files at the root sco
     'NOTICES_TXT',
   );
   assert.equal(
-    dispatch({ method: 'GET', mode: 'navigate', url: `${scope}scan.svg?v=2` }),
-    null,
+    await dispatch({ method: 'GET', mode: 'navigate', url: `${scope}scan.svg?v=2` }),
+    'SCAN_SVG',
   );
   assert.equal(
     dispatch({ method: 'GET', mode: 'navigate', url: `${scope}missing` }),
