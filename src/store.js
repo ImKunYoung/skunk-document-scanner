@@ -91,17 +91,19 @@ export function searchExcerpts(summary, query) {
   const needle = normalized(String(query ?? '').trim());
   if (!needle || !summary?.ocrPages) return [];
   const hits = [];
+  const extraHits = [];
   let total = 0;
   for (const page of summary.ocrPages) {
     const text = String(page.text ?? '');
     const at = normalized(text).indexOf(needle);
     if (at < 0) continue;
     total += 1;
-    if (hits.length < SEARCH_EXCERPT_LIMIT) {
-      hits.push({ pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) });
-    }
+    const entry = { pageId: page.id, pageNumber: page.number, excerpt: excerptFor(text, at, needle.length) };
+    if (hits.length < SEARCH_EXCERPT_LIMIT) hits.push(entry);
+    else extraHits.push(entry);
   }
   Object.defineProperty(hits, 'omittedCount', { value: Math.max(0, total - hits.length) });
+  Object.defineProperty(hits, 'extraHits', { value: extraHits });
   return hits;
 }
 
