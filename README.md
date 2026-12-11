@@ -41,7 +41,7 @@ This is verified in `tests/scanner.test.js` using local fixtures while asserting
 - **Offline Verification**:
   1. Run `npm run build && npm run preview`.
   2. Open the preview URL, wait for the Service Worker to activate, then switch DevTools Network to **Offline** and reload.
-  3. Confirm the app loads, scans local images, runs OCR, and exports files offline.
+  3. Confirm the app loads and scans local images offline. Basic scan and library use are precached; OCR models and the searchable-PDF font are downloaded only when prepared from the recognition or export dialog, and then work offline.
 
 ## PWA Subpath Deployment & Migration
 
@@ -58,4 +58,4 @@ Automated PR checks cover the build, core engine, and Chromium-emulated flows. B
 - [ ] **Home Screen Install**: Install the PWA from the browser prompt/share sheet (including subpath URLs) and launch in standalone mode.
 - [ ] **Camera Switching & Permission Recovery**: Grant/deny camera permission, recover from denied state, and switch between front/back cameras.
 - [ ] **OS File Sharing**: Export and share PDF, image, and text files via the native OS share sheet (`navigator.share`).
-- [ ] **Offline Launch**: Enable airplane mode after initial load, relaunch from the home screen icon, and verify scanning and OCR work offline.
+- [ ] **Offline Launch**: Enable airplane mode after initial load, relaunch from the home screen icon, and verify scanning works offline. Prepare the OCR language and searchable-PDF resources online first if you need those features offline.

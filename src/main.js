@@ -265,7 +265,7 @@ function help() {
   openDialog('action-dialog', `${dialogHeader('설치 및 사용 방법')}
     <div class="action-body usage">
       <p>${icon('camera')}<span><strong>1. 문서나 책을 스캔</strong>카메라를 켜거나 사진을 가져오세요. 펼친 책은 책 모드에서 왼쪽, 오른쪽 순으로 저장됩니다.</span></p>
-      <p>${icon('crop')}<span><strong>2. 확인하고 내보내기</strong>페이지를 보정하고 글자를 인식한 뒤 PDF, JPG, TXT로 저장하세요. 브라우저 데이터를 지우기 전 필요한 문서를 내보내세요.</span></p>
+      <p>${icon('crop')}<span><strong>2. 확인하고 내보내기</strong>페이지를 보정하고 글자를 인식한 뒤 PDF, JPG, TXT로 저장하세요. 문자 인식 모델과 검색 가능한 PDF 글꼴은 필요할 때 각 창에서 오프라인으로 준비할 수 있어요. 브라우저 데이터를 지우기 전 필요한 문서를 내보내세요.</span></p>
       <p>${icon('shield')}<span><strong>3. 홈 화면에 추가</strong>iPhone은 Safari의 공유 메뉴에서 ‘홈 화면에 추가’를 선택하세요. Chrome과 Edge에서는 주소창이나 브라우저 메뉴에서 설치할 수 있습니다. 설치와 카메라에는 HTTPS 또는 localhost가 필요합니다.</span></p>
     </div>`);
 }
@@ -424,7 +424,7 @@ await boot();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).then(() => navigator.serviceWorker.ready).then(() => {
-    privateLabel = '오프라인 준비됨';
+    privateLabel = '기본 오프라인 준비됨';
     showLocal();
   }).catch(() => { /* Document storage still works when app cache registration is unavailable. */ });
 }

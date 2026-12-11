@@ -1,15 +1,95 @@
 const scope = self.registration.scope;
 const prefix = `skunk-scan:${scope}:`;
 const cacheName = prefix + REVISION;
+const optionalCacheName = `${prefix}optional`;
+const optionalFiles = typeof OPTIONAL_FILES !== 'undefined' ? OPTIONAL_FILES : [];
+const optionalGroups = typeof OPTIONAL_GROUPS !== 'undefined' ? OPTIONAL_GROUPS : {};
+const decodedHashes = typeof DECODED_HASHES !== 'undefined' ? DECODED_HASHES : {};
+const allHashes = typeof HASHES !== 'undefined' ? HASHES : {};
 const urls = new Set(FILES.map((file) => new URL(file, scope).href));
+const optionalUrls = new Set(optionalFiles.map((file) => new URL(file, scope).href));
 const entry = new URL('index.html', scope).href;
 const scopeUrl = new URL(scope);
 const entryUrl = new URL('index.html', scope);
-const expectedHashes = new Map(FILES.map((file) => [new URL(file, scope).href, HASHES[file]]));
+const expectedHashes = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, allHashes[file]]));
+const fileByUrl = new Map([...FILES, ...optionalFiles].map((file) => [new URL(file, scope).href, file]));
+
+function expectedHashValues(url) {
+  const file = fileByUrl.get(url);
+  if (!file) return [];
+  return [allHashes[file], decodedHashes[file]].filter(Boolean);
+}
 
 async function sha256Hex(buffer) {
   const digest = await crypto.subtle.digest('SHA-256', buffer);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hasExpectedHash(response, expected) {
+  const expectedValues = (Array.isArray(expected) ? expected : [expected]).filter(Boolean);
+  if (!expectedValues.length || !response || typeof response.clone !== 'function' || typeof response.arrayBuffer !== 'function') return true;
+  if (!globalThis.crypto?.subtle) return true;
+  const actual = await sha256Hex(await response.clone().arrayBuffer());
+  return expectedValues.includes(actual);
+}
+
+async function cacheMatch(cache, url) {
+  if (!cache || typeof cache.match !== 'function') return null;
+  return (await cache.match(url)) ?? null;
+}
+
+async function cachePut(cache, url, response) {
+  if (!cache || typeof cache.put !== 'function') return;
+  try {
+    await cache.put(url, typeof response.clone === 'function' ? response.clone() : response);
+  } catch {}
+}
+
+async function findVerifiedOptional(url) {
+  if (typeof caches.keys !== 'function') return null;
+  const expected = expectedHashValues(url);
+  for (const key of await caches.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    let cache;
+    try {
+      cache = await caches.open(key);
+    } catch {
+      continue;
+    }
+    const cached = await cacheMatch(cache, url);
+    if (cached && await hasExpectedHash(cached, expected)) return cached;
+  }
+  return null;
+}
+
+async function fetchOptional(url, request, optionalCache) {
+  const response = await fetch(request ?? new Request(url, { cache: 'reload' }));
+  if (!response.ok) throw new Error(`Failed to fetch ${url}: ${response.status}`);
+  if (!await hasExpectedHash(response, expectedHashValues(url))) throw new Error(`Integrity mismatch for ${url}`);
+  await cachePut(optionalCache, url, response);
+  return response;
+}
+
+async function ensureOptional(url) {
+  const optionalCache = await caches.open(optionalCacheName);
+  const expected = expectedHashValues(url);
+  const cached = await cacheMatch(optionalCache, url);
+  if (cached && await hasExpectedHash(cached, expected)) return cached;
+  if (cached && typeof optionalCache.delete === 'function') await optionalCache.delete(url);
+  const existing = await findVerifiedOptional(url);
+  if (existing) {
+    await cachePut(optionalCache, url, existing);
+    return existing;
+  }
+  return fetchOptional(url, null, optionalCache);
+}
+
+function optionalUrlsForGroups(groups) {
+  const files = new Set();
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const file of optionalGroups[group] ?? []) files.add(file);
+  }
+  return [...files].map((file) => new URL(file, scope).href);
 }
 
 self.addEventListener('install', (event) => {
@@ -29,6 +109,11 @@ self.addEventListener('install', (event) => {
         }
         await cache.put(url, res);
       }));
+      const optionalCache = await caches.open(optionalCacheName);
+      await Promise.all([...optionalUrls].map(async (url) => {
+        const existing = await findVerifiedOptional(url);
+        if (existing) await cachePut(optionalCache, url, existing);
+      }));
     } catch (err) {
       await caches.delete(cacheName);
       throw err;
@@ -39,7 +124,18 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName).map((key) => caches.delete(key)));
+    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== cacheName && key !== optionalCacheName).map((key) => caches.delete(key)));
+    if (typeof caches.open === 'function') {
+      const optionalCache = await caches.open(optionalCacheName);
+      if (optionalCache && typeof optionalCache.keys === 'function') {
+        for (const cachedRequest of await optionalCache.keys()) {
+          const cachedUrl = typeof cachedRequest === 'string' ? cachedRequest : cachedRequest?.url;
+          if (cachedUrl && !optionalUrls.has(cachedUrl.split('#')[0]) && typeof optionalCache.delete === 'function') {
+            await optionalCache.delete(cachedRequest);
+          }
+        }
+      }
+    }
     await self.clients.claim();
   })());
 });
@@ -52,9 +148,87 @@ self.addEventListener('fetch', (event) => {
   const isEntry = request.mode === 'navigate'
     && parsed.origin === scopeUrl.origin
     && (parsed.pathname === scopeUrl.pathname || parsed.pathname === entryUrl.pathname);
-  if (!isEntry && !urls.has(url)) return;
+  if (!isEntry && !urls.has(url) && !optionalUrls.has(url)) return;
   event.respondWith((async () => {
+    if (!isEntry && optionalUrls.has(url)) {
+      const optionalCache = await caches.open(optionalCacheName);
+      const cached = await cacheMatch(optionalCache, url);
+      if (cached && await hasExpectedHash(cached, expectedHashValues(url))) return cached;
+      if (cached && typeof optionalCache.delete === 'function') await optionalCache.delete(url);
+      const existing = await findVerifiedOptional(url);
+      if (existing) {
+        await cachePut(optionalCache, url, existing);
+        return existing;
+      }
+      const response = await fetch(request);
+      if (!response.ok) return response;
+      if (!await hasExpectedHash(response, expectedHashValues(url))) throw new Error(`Integrity mismatch for ${url}`);
+      await cachePut(optionalCache, url, response);
+      return response;
+    }
     const cache = await caches.open(cacheName);
     return (await cache.match(isEntry ? entry : url)) ?? fetch(request);
   })());
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || (data.type !== 'skunk:prepare-optional-resources' && data.type !== 'skunk:optional-resources-status')) return;
+  const port = event.ports?.[0];
+  const reply = (payload) => {
+    try {
+      port?.postMessage(payload);
+    } catch {}
+  };
+  const task = (async () => {
+    const optionalUrlsForRequest = optionalUrlsForGroups(data.groups);
+    const relativeFor = (url) => optionalFiles.find((file) => new URL(file, scope).href === url) ?? url;
+    if (!optionalUrlsForRequest.length) {
+      reply({ type: 'skunk:optional-resources-status', state: 'error', completed: 0, total: 0, missing: [] });
+      return;
+    }
+    if (data.type === 'skunk:optional-resources-status') {
+      const optionalCache = await caches.open(optionalCacheName);
+      const missing = [];
+      for (const url of optionalUrlsForRequest) {
+        const cached = await cacheMatch(optionalCache, url);
+        if (!cached || !await hasExpectedHash(cached, expectedHashValues(url))) missing.push(relativeFor(url));
+      }
+      reply({
+        type: 'skunk:optional-resources-status',
+        state: missing.length ? 'missing' : 'ready',
+        completed: optionalUrlsForRequest.length - missing.length,
+        total: optionalUrlsForRequest.length,
+        missing,
+      });
+      return;
+    }
+    reply({
+      type: 'skunk:optional-resources-progress',
+      state: 'preparing',
+      completed: 0,
+      total: optionalUrlsForRequest.length,
+    });
+    let completed = 0;
+    for (const url of optionalUrlsForRequest) {
+      await ensureOptional(url);
+      completed += 1;
+      reply({
+        type: 'skunk:optional-resources-progress',
+        state: 'preparing',
+        completed,
+        total: optionalUrlsForRequest.length,
+      });
+    }
+    reply({
+      type: 'skunk:optional-resources-status',
+      state: 'ready',
+      completed,
+      total: optionalUrlsForRequest.length,
+      missing: [],
+    });
+  })().catch(() => {
+    reply({ type: 'skunk:optional-resources-status', state: 'error', completed: 0, total: optionalUrlsForGroups(data.groups).length, missing: [] });
+  });
+  if (typeof event.waitUntil === 'function') event.waitUntil(task);
 });

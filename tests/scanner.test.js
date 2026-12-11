@@ -352,13 +352,27 @@ test('installed build: offline image and book scans, bilingual OCR, searchable e
   await page.getByRole('heading', { name: '아직 스캔한 문서가 없어요' }).waitFor();
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
   await screenshot(page, 'scanner-home');
-  await context.setOffline(true);
-  await page.reload();
 
   await page.locator('.hero').getByRole('button', { name: '사진 가져오기' }).click();
   let dialog = page.getByRole('dialog');
   await dialog.locator('input[type=file]').setInputFiles(documentPhoto);
   await dialog.getByRole('button', { name: '완료 · 1장' }).click();
+  await page.getByRole('heading', { name: 'archive' }).waitFor();
+
+  await page.getByRole('button', { name: '문자 인식', exact: true }).click();
+  await dialog.locator('[data-prepare-ocr]').click();
+  await page.getByText('한국어 + 영어 인식 모델을 오프라인으로 사용할 수 있어요.', { exact: true }).waitFor({ timeout: 15_000 });
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await page.getByRole('button', { name: '내보내기' }).click();
+  await dialog.locator('[data-prepare-pdf]').click();
+  await dialog.locator('[data-pdf-resource-status]').filter({ hasText: '검색 가능한 PDF를 만들 글꼴을 오프라인으로 사용할 수 있어요.' }).waitFor({ timeout: 15_000 });
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  await context.setOffline(true);
+  await page.reload();
   await page.getByRole('heading', { name: 'archive' }).waitFor();
   const previewImage = page.locator('.page-preview img');
   const cropWidth = Number(await previewImage.getAttribute('width'));
