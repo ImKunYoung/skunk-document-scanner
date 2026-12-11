@@ -1,3 +1,5 @@
+import { isQuotaError, quotaFailureGuidance } from './storage.js';
+
 const icons = {
   scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M3 12h18"/>',
   library: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
@@ -10,6 +12,11 @@ const icons = {
   file: '<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zM13 3v7h7M8 14h8m-8 3h6"/>',
   up: '<path d="m6 11 6-6 6 6m-6-6v14"/>',
   down: '<path d="m6 13 6 6 6-6m-6 6V5"/>',
+  left: '<path d="M19 12H5m6 6-6-6 6-6"/>',
+  right: '<path d="M5 12h14m-6 6 6-6-6-6"/>',
+  'zoom-in': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M10.5 8v5M8 10.5h5"/>',
+  'zoom-out': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5M8 10.5h5"/>',
+  fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   more: '<circle cx="4" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="20" cy="12" r="1"/>',
   crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/>',
@@ -98,6 +105,6 @@ export function setBusy(dialog, busy) {
 }
 
 export function message(error, fallback = '작업을 완료하지 못했어요.') {
-  if (error?.name === 'QuotaExceededError') return '저장 공간이 부족해요. 내보낸 후 필요 없는 스캔을 삭제해 주세요.';
+  if (isQuotaError(error)) return quotaFailureGuidance('save');
   return /[가-힣]/.test(error?.message ?? '') ? error.message : fallback;
 }
