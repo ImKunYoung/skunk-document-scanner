@@ -313,8 +313,10 @@ async function editPage(doc, page, isCurrent) {
   let preservedCount = 0;
   let modeChangeSaved = false;
   await openEditor({ source: original, side: page.side, isCurrent, modeChangePlan,
-    async save(settings, renders) {
+    async save(settings, renderSide) {
       if (settings.mode !== originalMode) {
+        const renders = [renderSide(0)];
+        if (settings.mode === 'book') renders.push(renderSide(1));
         const rendered = await Promise.all(renders.map(async (canvas) => ({
           image: await canvasBlob(canvas),
           width: canvas.width,
@@ -345,7 +347,7 @@ async function editPage(doc, page, isCurrent) {
         const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
         const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
         if (!filterChanged && !spatialChanged && !spotsChanged) return item;
-        const image = renders[item.side];
+        const image = renderSide(item.side);
         if (!spatialChanged && !spotsChanged) {
           return { ...item, image: await canvasBlob(image), width: image.width, height: image.height };
         }

@@ -1,4 +1,4 @@
-import { decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
+import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
 import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom } from './zoom.js';
 
@@ -37,6 +37,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   let focusBeforeDiscard = null;
   let warningBeforeDiscard = '';
   let autoSplit;
+  const renderCache = createRenderCache();
+  let previewGeneration = 0;
   let editorPanDrag = null;
   const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
 
@@ -277,7 +279,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
   const automaticSplit = () => autoSplit ??= detectSpreadGutter(pixels, settings.corners, settings.spreadTurns ?? 0);
   const effectiveSettings = () => (isBook() && settings.split == null ? { ...settings, split: automaticSplit() } : settings);
-  const renderEditedPages = (maxSide) => renderPages(pixels, effectiveSettings(), maxSide);
+  const renderEditedPages = (maxSide, onlySide) => renderPages(pixels, effectiveSettings(), maxSide, { onlySide, cache: renderCache });
   let legacyChecked = false;
   function upgradeLegacyErasures() {
     if (legacyChecked) return;
@@ -287,7 +289,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       ? { ...source.settings, split: detectGutter(pixels, source.settings.corners) }
       : source.settings;
     settings.erasures = settings.erasures.map((spot) => (
-      !spot || Number.isFinite(spot.sx) ? spot : erasureToSource(pixels, baseSettings, spot.side, spot)
+      !spot || Number.isFinite(spot.sx) ? spot : erasureToSource(pixels, baseSettings, spot.side, spot, { cache: renderCache })
     ));
   }
 
@@ -468,7 +470,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
         y: eraserPos.y,
         radius: radius.valueAsNumber / 100,
       };
-      settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot));
+      settings.erasures.push(erasureToSource(pixels, effectiveSettings(), activeSide, spot, { cache: renderCache }));
       refresh();
       announce(`가로 ${Math.round(eraserPos.x * 100)}%, 세로 ${Math.round(eraserPos.y * 100)}% 위치를 지웠습니다.`);
     } catch (error) {
@@ -488,17 +490,18 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   function refresh() {
     if (confirmingDiscard) setDiscardPrompt(false);
     cancelAnimationFrame(frame);
+    const generation = ++previewGeneration;
     drawOutline();
     undo.disabled = !settings.erasures.some((item) => item.side === activeSide);
     const wasShowingCurrent = previewIsCurrent();
     previewReady = false;
     if (!wasShowingCurrent) syncEraserTarget(false);
     frame = requestAnimationFrame(() => {
-      if (working) return;
+      if (working || generation !== previewGeneration) return;
       try {
         if (splitInput && isBook()) splitInput.valueAsNumber = (settings.split ?? automaticSplit()) * 100;
         if (tab === 'result') {
-          const previews = renderEditedPages(650);
+          const previews = renderEditedPages(650, activeSide);
           const oldCanvas = resultSheet.querySelector('canvas');
           if (oldCanvas) oldCanvas.replaceWith(previews[activeSide]);
           else resultSheet.prepend(previews[activeSide]);
@@ -733,8 +736,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     modeApplyButton.disabled = true;
     warning.textContent = '보정한 이미지를 저장하고 있어요…';
     try {
-      const renders = renderEditedPages();
-      await save(settings, renders);
+      await save(settings, (side) => renderEditedPages(2048, side)[side]);
       changed = true;
       dialog.close();
     } catch (error) {
