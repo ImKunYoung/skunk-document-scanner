@@ -310,7 +310,7 @@ async function editPage(doc, page, isCurrent) {
   const siblings = doc.pages.filter((item) => item.sourceId === original.id);
   let preservedCount = 0;
   await openEditor({ source: original, side: page.side, sides: siblings.map((item) => item.side), isCurrent,
-    async save(settings, renders) {
+    async save(settings, renderSide) {
       const { erasures: oldSpots, filter: oldFilter, ...oldSpatial } = original.settings;
       const { erasures: newSpots, filter: newFilter, ...newSpatial } = settings;
       const filterChanged = oldFilter !== newFilter;
@@ -321,7 +321,7 @@ async function editPage(doc, page, isCurrent) {
         const spots = (values) => (values ?? []).filter((spot) => spot.side === item.side);
         const spotsChanged = JSON.stringify(spots(oldSpots)) !== JSON.stringify(spots(newSpots));
         if (!filterChanged && !spatialChanged && !spotsChanged) return item;
-        const image = renders[item.side];
+        const image = renderSide(item.side);
         if (!spatialChanged && !spotsChanged) {
           return { ...item, image: await canvasBlob(image), width: image.width, height: image.height };
         }
