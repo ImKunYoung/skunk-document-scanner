@@ -33,3 +33,10 @@ export function clampedPan(pan, { contentWidth, contentHeight, viewportWidth, vi
 export function formatZoom(scale) {
   return `${Math.round(clampZoom(scale) * 100)}%`;
 }
+
+export function normalizeWheelDelta(deltaY, deltaMode = 0, pageHeight = 400) {
+  if (!Number.isFinite(deltaY)) return 0;
+  if (deltaMode === 1) return deltaY * 16;
+  if (deltaMode === 2) return deltaY * (Number.isFinite(pageHeight) && pageHeight > 0 ? pageHeight : 400);
+  return deltaY;
+}
