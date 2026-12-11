@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { importFileKey, partitionImport } from '../src/scanner.js';
+import { buildModeChangePages } from '../src/mode-change.js';
 
 const distDir = resolve('dist');
 const mimeTypes = {
@@ -69,6 +70,54 @@ test('partitionImport skips persisted keys from existing pages and handles legac
   const { pending, skipped } = partitionImport([fileA, fileB], savedKeys);
   assert.deepEqual(skipped, [fileA]);
   assert.deepEqual(pending, [fileB]);
+});
+
+test('buildModeChangePages preserves importedFileKey across document and book mode changes', () => {
+  const fileKey = importFileKey({ name: 'spread.png', size: 512, lastModified: 3000 });
+  const makeId = (() => {
+    let seq = 0;
+    return () => `new-${++seq}`;
+  })();
+
+  const toBook = buildModeChangePages({
+    pages: [{ id: 'p1', sourceId: 's1', side: 0, ocr: null, importedFileKey: fileKey }],
+    sourceId: 's1',
+    mode: 'book',
+    renders: [
+      { width: 100, height: 200, image: null },
+      { width: 100, height: 200, image: null },
+    ],
+    makeId,
+    savedAt: 1000,
+  });
+  assert.equal(toBook.length, 2);
+  assert.equal(toBook[0].importedFileKey, fileKey);
+  assert.equal(toBook[1].importedFileKey, fileKey);
+
+  const toDocument = buildModeChangePages({
+    pages: toBook,
+    sourceId: 's1',
+    mode: 'document',
+    renders: [{ width: 200, height: 200, image: null }],
+    makeId,
+    savedAt: 2000,
+  });
+  assert.equal(toDocument.length, 1);
+  assert.equal(toDocument[0].importedFileKey, fileKey);
+
+  const withoutKey = buildModeChangePages({
+    pages: [{ id: 'cam1', sourceId: 's2', side: 0, ocr: null }],
+    sourceId: 's2',
+    mode: 'book',
+    renders: [
+      { width: 100, height: 200, image: null },
+      { width: 100, height: 200, image: null },
+    ],
+    makeId,
+    savedAt: 3000,
+  });
+  assert.equal('importedFileKey' in withoutKey[0], false);
+  assert.equal('importedFileKey' in withoutKey[1], false);
 });
 
 test('reopening import dialog for the same document skips already-imported files', async () => {
