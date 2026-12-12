@@ -591,28 +591,38 @@ export function formatTxtExport(pages) {
   return sections.join('\n\n');
 }
 
-export async function exportDocument(doc, format, onProgress) {
-  const basename = safeName(doc.title);
+function selectExportPages(doc, options = {}) {
+  if (Array.isArray(options.pages)) return options.pages;
+  if (Array.isArray(options.pageIndices)) {
+    return options.pageIndices.map((index) => doc.pages[index]).filter(Boolean);
+  }
+  return doc.pages;
+}
+
+export async function exportDocument(doc, format, onProgress, options = {}) {
+  const pages = selectExportPages(doc, options);
+  const targetDoc = pages === doc.pages ? doc : { ...doc, pages };
+  const basename = safeName(targetDoc.title);
   if (format === 'txt') {
-    const text = formatTxtExport(doc.pages);
+    const text = formatTxtExport(targetDoc.pages);
     if (!text) throw new Error('내보낼 텍스트가 없습니다. 먼저 문자 인식을 실행하거나 텍스트를 입력해 주세요.');
     return {
       blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
       filename: `${basename}.txt`,
     };
   }
-  if (!doc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
+  if (!targetDoc.pages.length) throw new Error('내보낼 페이지가 없습니다. 먼저 사진을 추가해 주세요.');
   if (format === 'pdf' || format === 'pdf-original') {
-    const { blob, textReport } = await makePdf(doc, format === 'pdf', onProgress);
+    const { blob, textReport } = await makePdf(targetDoc, format === 'pdf', onProgress);
     return { blob, filename: `${basename}.pdf`, textReport };
   }
   if (format === 'jpg') {
-    if (doc.pages.length === 1) {
+    if (targetDoc.pages.length === 1) {
       onProgress?.({ completed: 1, total: 1 });
-      return { blob: doc.pages[0].image, filename: `${basename}.jpg` };
+      return { blob: targetDoc.pages[0].image, filename: `${basename}.jpg` };
     }
     const { Zip, ZipPassThrough } = await import('fflate');
-    const digits = Math.max(3, String(doc.pages.length).length);
+    const digits = Math.max(3, String(targetDoc.pages.length).length);
     const chunks = [];
     let zipError;
     const archive = new Zip((error, data) => {
@@ -622,7 +632,7 @@ export async function exportDocument(doc, format, onProgress) {
       }
       if (data) chunks.push(new Blob([data]));
     });
-    for (const [index, page] of doc.pages.entries()) {
+    for (const [index, page] of targetDoc.pages.entries()) {
       const number = String(index + 1).padStart(digits, '0');
       const entry = new ZipPassThrough(`${basename}-${number}.jpg`);
       archive.add(entry);
@@ -636,8 +646,8 @@ export async function exportDocument(doc, format, onProgress) {
         }
       }
       if (zipError) throw zipError;
-      onProgress?.({ completed: index + 1, total: doc.pages.length });
-      if (index + 1 < doc.pages.length) await yieldToPaint();
+      onProgress?.({ completed: index + 1, total: targetDoc.pages.length });
+      if (index + 1 < targetDoc.pages.length) await yieldToPaint();
     }
     archive.end();
     if (zipError) throw zipError;
