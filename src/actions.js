@@ -788,6 +788,13 @@ export function formatPageRanges(pageNumbers) {
   return `${ranges.join(', ')}페이지`;
 }
 
+export function updatePageSelectionOrder(selectedIndices, pageIndex, checked) {
+  if (checked) {
+    return selectedIndices.includes(pageIndex) ? [...selectedIndices] : [...selectedIndices, pageIndex];
+  }
+  return selectedIndices.filter((index) => index !== pageIndex);
+}
+
 export function parsePageSelectionInput(input, totalPages) {
   const trimmed = String(input ?? '').trim();
   if (!trimmed) {
@@ -1083,9 +1090,8 @@ export function openExport(doc, currentPage = null) {
   for (const input of pageInputs) {
     input.addEventListener('change', () => {
       clearReady();
-      selectedIndices = pageInputs
-        .filter((item) => item.checked)
-        .map((item) => Number(item.dataset.exportPage));
+      const pageIndex = Number(input.dataset.exportPage);
+      selectedIndices = updatePageSelectionOrder(selectedIndices, pageIndex, input.checked);
       if (rangeInput) {
         rangeInput.value = selectedIndices.map((index) => index + 1).join(', ');
       }

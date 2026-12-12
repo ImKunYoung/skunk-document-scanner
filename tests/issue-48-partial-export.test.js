@@ -9,6 +9,7 @@ import {
   describeExportFormats,
   parsePageSelectionInput,
   summarizeExportSelection,
+  updatePageSelectionOrder,
 } from '../src/actions.js';
 
 const nativeFetch = globalThis.fetch;
@@ -172,4 +173,10 @@ test('partial selection uses original document page numbers in summaries, TXT he
 
   const pdfResult = await exportDocument(doc, 'pdf', undefined, { pageIndices: [0, 2] });
   assert.deepEqual(pdfResult.textReport.unsupportedPages, [3]);
+});
+
+test('updatePageSelectionOrder preserves custom order when toggling pages', () => {
+  assert.deepEqual(updatePageSelectionOrder([2, 0], 1, true), [2, 0, 1]);
+  assert.deepEqual(updatePageSelectionOrder([2, 0, 1], 0, false), [2, 1]);
+  assert.deepEqual(updatePageSelectionOrder([2, 0], 2, true), [2, 0]);
 });
