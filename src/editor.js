@@ -1,6 +1,6 @@
 import { createRenderCache, decodeImage, detectDocument, detectGutter, detectSpreadGutter, erasureToSource, fullCorners, imageCanvas, rebindSpreadErasures, renderPages } from './vision.js';
 import { dialogHeader, icon, message, openDialog, setBusy } from './ui.js';
-import { clampZoom, clampedPan, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from './zoom.js';
+import { clampZoom, clampedPan, createPinchController, formatZoom, maxZoom, nextZoom, normalizeWheelDelta } from './zoom.js';
 
 const filters = { auto: '자동 보정', color: '원본 색상', gray: '회색조', bw: '흑백' };
 const cornerNames = ['왼쪽 위', '오른쪽 위', '오른쪽 아래', '왼쪽 아래'];
@@ -41,6 +41,16 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   let previewGeneration = 0;
   let editorPanDrag = null;
   const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
+  const createStagePinch = (name) => createPinchController({
+    getState: () => zooms[name],
+    apply: ({ scale, x, y }) => {
+      zooms[name].scale = scale;
+      zooms[name].x = x;
+      zooms[name].y = y;
+      applyEditorZoom(name);
+    },
+  });
+  const pinches = { crop: createStagePinch('crop'), result: createStagePinch('result') };
 
   const dialog = openDialog('editor-dialog', `
     ${dialogHeader('자르기 · 보정', book ? '같은 사진에서 만든 두 페이지의 테두리와 보정을 함께 바꿉니다.' : '원본 사진을 그대로 보관하고, 스캔 결과만 바꿉니다.')}
@@ -256,7 +266,15 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function startStagePan(event, name) {
-    if (working || zooms[name].scale <= 1 || event.button !== 0) return;
+    if (working) return;
+    if (!event.target.closest?.('button') && pinches[name].down(event)) {
+      if (editorPanDrag) {
+        editorPanDrag.stage.classList.remove('dragging');
+        editorPanDrag = null;
+      }
+      return;
+    }
+    if (pinches[name].active() || zooms[name].scale <= 1 || event.button !== 0) return;
     if (event.target.closest?.('button')) return;
     if (name === 'result' && erase) return;
     editorPanDrag = { name, pointerId: event.pointerId, stage: stageForZoom(name), startX: event.clientX, startY: event.clientY, originX: zooms[name].x, originY: zooms[name].y };
@@ -265,6 +283,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function moveStagePan(event) {
+    if (pinches.crop.move(event) || pinches.result.move(event)) return;
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     const state = zooms[editorPanDrag.name];
     state.x = editorPanDrag.originX + event.clientX - editorPanDrag.startX;
@@ -273,6 +292,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function endStagePan(event) {
+    pinches.crop.up(event);
+    pinches.result.up(event);
     if (!editorPanDrag || event.pointerId !== editorPanDrag.pointerId) return;
     editorPanDrag.stage.classList.remove('dragging');
     editorPanDrag = null;
@@ -540,12 +561,12 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
 
   handles.forEach((handle, index) => {
     handle.addEventListener('pointerdown', (event) => {
-      if (working || event.button !== 0) return;
+      if (working || event.button !== 0 || pinches.crop.active()) return;
       selectCorner(index, true);
       handle.setPointerCapture(event.pointerId);
     });
     handle.addEventListener('pointermove', (event) => {
-      if (!working && handle.hasPointerCapture(event.pointerId)) setPoint(event, index);
+      if (!working && !pinches.crop.active() && handle.hasPointerCapture(event.pointerId)) setPoint(event, index);
     });
     handle.addEventListener('click', () => {
       if (!working) selectCorner(index, true);
