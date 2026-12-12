@@ -36,6 +36,7 @@ let privateLabel = '이 브라우저에 저장';
 let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
 let swRegistration = null;
 let applyingSwUpdate = false;
+let swSyncGeneration = 0;
 let storageMessage = '';
 let toastTimer;
 let pageZoom = { scale: 1, x: 0, y: 0 };
@@ -449,9 +450,11 @@ app.addEventListener('click', async (event) => {
       }
       case 'retry-sw': {
         button.disabled = true;
+        const generation = ++swSyncGeneration;
         setSwStatus('installing', false);
         if (swRegistration?.active) {
           const repaired = await repairPrecache(swRegistration.active);
+          if (generation !== swSyncGeneration) break;
           if (repaired === true) {
             setSwStatus(swRegistration.waiting ? 'waiting' : 'ready', true);
           } else {
@@ -702,8 +705,9 @@ function repairPrecache(worker) {
   return sendSwMessage(worker, 'skunk:repair-precache', 15000);
 }
 
-async function applyPrecacheVerification(worker) {
+async function applyPrecacheVerification(worker, generation) {
   const complete = await verifyPrecache(worker);
+  if (generation !== swSyncGeneration) return;
   if (complete === null) {
     setSwStatus('unknown', null);
   } else {
@@ -713,8 +717,10 @@ async function applyPrecacheVerification(worker) {
 
 async function syncSwState(registration) {
   if (!registration) return;
+  const generation = ++swSyncGeneration;
   if (registration.waiting) {
     const complete = registration.active ? await verifyPrecache(registration.active) : false;
+    if (generation !== swSyncGeneration) return;
     setSwStatus('waiting', complete === null ? null : complete);
     return;
   }
@@ -722,15 +728,16 @@ async function syncSwState(registration) {
     setSwStatus('installing', false);
     const worker = registration.installing;
     const handleWorkerState = async () => {
+      if (generation !== swSyncGeneration) return;
       if (worker.state === 'installed') {
         if (navigator.serviceWorker.controller) {
           setSwStatus('waiting', storageStatus.offlineReady);
         } else {
-          await applyPrecacheVerification(registration.active ?? worker);
+          await applyPrecacheVerification(registration.active ?? worker, generation);
         }
       } else if (worker.state === 'redundant') {
         if (registration.active) {
-          await applyPrecacheVerification(registration.active);
+          await applyPrecacheVerification(registration.active, generation);
         } else {
           setSwStatus('failed', false);
         }
@@ -743,12 +750,13 @@ async function syncSwState(registration) {
     return;
   }
   if (registration.active) {
-    await applyPrecacheVerification(registration.active);
+    await applyPrecacheVerification(registration.active, generation);
   }
 }
 
 async function registerServiceWorker() {
   if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+  const generation = ++swSyncGeneration;
   setSwStatus('installing', false);
   try {
     const registration = await navigator.serviceWorker.register(new URL('./sw.js', document.baseURI));
@@ -761,18 +769,28 @@ async function registerServiceWorker() {
     }
     await syncSwState(registration);
   } catch {
-    setSwStatus('failed', false);
+    if (generation === swSyncGeneration) {
+      setSwStatus('failed', false);
+    }
   }
 }
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+  let hadSwController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (applyingSwUpdate) {
       window.location.reload();
       return;
     }
+    if (!hadSwController) {
+      hadSwController = Boolean(navigator.serviceWorker.controller);
+      if (swRegistration) void syncSwState(swRegistration);
+      return;
+    }
+    hadSwController = Boolean(navigator.serviceWorker.controller);
     storageMessage = '다른 탭에서 새 버전이 적용되었어요. 현재 작업을 마친 뒤 새로고침하면 새 버전으로 전환돼요.';
     updateStoragePanel();
+    if (swRegistration) void syncSwState(swRegistration);
   });
   void registerServiceWorker();
 }

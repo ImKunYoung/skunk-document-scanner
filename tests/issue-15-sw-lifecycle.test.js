@@ -476,9 +476,6 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
   await context.addInitScript(() => {
     const swListeners = new Map();
     const channel = new BroadcastChannel('test-sw-sync');
-    channel.onmessage = () => {
-      for (const fn of swListeners.get('controllerchange') ?? []) fn();
-    };
     const activeWorker = {
       state: 'activated',
       postMessage: (msg, ports) => {
@@ -489,10 +486,12 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
     };
     const waitingWorker = {
       state: 'installed',
-      postMessage: (msg) => {
-        if (msg?.type === 'SKIP_WAITING') {
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        } else if (msg?.type === 'SKIP_WAITING') {
           channel.postMessage('controllerchange');
-          for (const fn of swListeners.get('controllerchange') ?? []) fn();
+          applyControllerChange();
         }
       },
     };
@@ -502,17 +501,27 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
       active: activeWorker,
       addEventListener: () => {},
     };
+    const serviceWorker = {
+      controller: activeWorker,
+      register: async () => registration,
+      addEventListener: (type, fn) => {
+        const list = swListeners.get(type) ?? [];
+        list.push(fn);
+        swListeners.set(type, list);
+      },
+    };
+    function applyControllerChange() {
+      registration.waiting = null;
+      registration.active = waitingWorker;
+      serviceWorker.controller = waitingWorker;
+      for (const fn of swListeners.get('controllerchange') ?? []) fn();
+    }
+    channel.onmessage = () => {
+      applyControllerChange();
+    };
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: {
-        controller: activeWorker,
-        register: async () => registration,
-        addEventListener: (type, fn) => {
-          const list = swListeners.get(type) ?? [];
-          list.push(fn);
-          swListeners.set(type, list);
-        },
-      },
+      value: serviceWorker,
     });
   });
 
@@ -531,5 +540,159 @@ test('E2E: two-tab update waiting reloads only the tab that clicks apply', { tim
   ]);
 
   await tab2.waitForFunction(() => document.querySelector('[data-storage-message]')?.textContent.includes('다른 탭에서 새 버전이 적용되었어요'));
+  await tab2.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
+  assert.equal(await tab2.getByRole('button', { name: '새 버전 적용하기' }).count(), 0);
   assert.equal(await tab2.evaluate(() => window.__tab2Alive), true);
+});
+
+test('E2E: initial clients.claim controllerchange does not show other-tab update notice', { timeout: 45_000 }, async (t) => {
+  const { chromium } = await import('playwright-core');
+  const { createServer } = await import('node:http');
+  const { extname, resolve } = await import('node:path');
+  const distDir = resolve(process.cwd(), 'dist');
+  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
+  const server = createServer(async (req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const filePath = resolve(distDir, pathname === '/' ? 'index.html' : pathname.slice(1));
+    try {
+      const data = await readFile(filePath);
+      res.writeHead(200, { 'Content-Type': mime[extname(filePath)] ?? 'application/octet-stream' });
+      res.end(data);
+    } catch {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((r) => server.close(r));
+  });
+
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    const swListeners = new Map();
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status') {
+          ports?.[0]?.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+        }
+      },
+    };
+    const registration = {
+      installing: null,
+      waiting: null,
+      active: activeWorker,
+      addEventListener: () => {},
+    };
+    const serviceWorker = {
+      controller: null,
+      register: async () => registration,
+      addEventListener: (type, fn) => {
+        const list = swListeners.get(type) ?? [];
+        list.push(fn);
+        swListeners.set(type, list);
+      },
+    };
+    window.__claimController = () => {
+      serviceWorker.controller = activeWorker;
+      for (const fn of swListeners.get('controllerchange') ?? []) fn();
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: serviceWorker,
+    });
+  });
+
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
+  await page.evaluate(() => window.__claimController());
+  await page.waitForFunction(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.'));
+  const message = await page.evaluate(() => document.querySelector('[data-storage-message]')?.textContent ?? '');
+  assert.equal(message.includes('다른 탭에서 새 버전이 적용되었어요'), false);
+});
+
+test('E2E: stale precache verification does not overwrite newer installing state', { timeout: 45_000 }, async (t) => {
+  const { chromium } = await import('playwright-core');
+  const { createServer } = await import('node:http');
+  const { extname, resolve } = await import('node:path');
+  const distDir = resolve(process.cwd(), 'dist');
+  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
+  const server = createServer(async (req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const filePath = resolve(distDir, pathname === '/' ? 'index.html' : pathname.slice(1));
+    try {
+      const data = await readFile(filePath);
+      res.writeHead(200, { 'Content-Type': mime[extname(filePath)] ?? 'application/octet-stream' });
+      res.end(data);
+    } catch {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const browser = await chromium.launch({ headless: true });
+  t.after(async () => {
+    await browser.close();
+    await new Promise((r) => server.close(r));
+  });
+
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    const regListeners = new Map();
+    const pendingPorts = [];
+    const activeWorker = {
+      state: 'activated',
+      postMessage: (msg, ports) => {
+        if (msg?.type === 'skunk:precache-status' && ports?.[0]) {
+          pendingPorts.push(ports[0]);
+        }
+      },
+    };
+    const installingWorker = {
+      state: 'installing',
+      addEventListener: () => {},
+    };
+    const registration = {
+      installing: null,
+      waiting: null,
+      active: activeWorker,
+      addEventListener: (type, fn) => {
+        const list = regListeners.get(type) ?? [];
+        list.push(fn);
+        regListeners.set(type, list);
+      },
+    };
+    window.__startUpdate = () => {
+      registration.installing = installingWorker;
+      for (const fn of regListeners.get('updatefound') ?? []) fn();
+    };
+    window.__resolvePendingVerification = () => {
+      for (const port of pendingPorts.splice(0)) {
+        port.postMessage({ type: 'skunk:precache-status', complete: true, missing: [] });
+      }
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: activeWorker,
+        register: async () => registration,
+        addEventListener: () => {},
+      },
+    });
+  });
+
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.evaluate(() => window.__startUpdate());
+  await page.waitForFunction(() => document.body.textContent.includes('설치하는 중이에요'));
+  await page.evaluate(() => window.__resolvePendingVerification());
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => document.body.textContent.includes('설치하는 중이에요')), true);
+  assert.equal(await page.evaluate(() => document.body.textContent.includes('앱 파일을 오프라인으로 다시 열 준비가 됐어요.')), false);
 });
