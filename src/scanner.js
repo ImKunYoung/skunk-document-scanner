@@ -24,7 +24,7 @@ function rotr(value, bits) {
   return (value >>> bits) | (value << (32 - bits));
 }
 
-function sha256FallbackHex(buffer) {
+async function sha256FallbackHex(buffer) {
   const bytes = new Uint8Array(buffer);
   const bitLen = bytes.length * 8;
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
@@ -42,6 +42,7 @@ function sha256FallbackHex(buffer) {
   const w = new Uint32Array(64);
 
   for (let offset = 0; offset < paddedLen; offset += 64) {
+    if (offset > 0 && offset % 65536 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
     for (let i = 16; i < 64; i += 1) {
       const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
@@ -90,7 +91,11 @@ async function sha256Hex(buffer) {
 
 export async function importFileFingerprint(file) {
   const buffer = await file.arrayBuffer();
-  return `${importFileKey(file)}\0sha256:${await sha256Hex(buffer)}`;
+  return `sha256:${file.size}:${await sha256Hex(buffer)}`;
+}
+
+function isSupportedImageFile(file) {
+  return !(file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/'));
 }
 
 export function importFileKey(file) {
@@ -423,27 +428,40 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
     let pageCount = 0;
     let quotaFailed = false;
     try {
+      say('파일을 확인하는 중…');
       const fileKeys = new Map();
+      const hashable = [];
       for (const file of chosen) {
+        if (!isSupportedImageFile(file)) {
+          failed.push({
+            name: file.name,
+            reason: '이미지 파일만 가져올 수 있어요.',
+            file,
+          });
+          continue;
+        }
         try {
           fileKeys.set(file, await importFileFingerprint(file));
-        } catch {
+          hashable.push(file);
+        } catch (error) {
+          failed.push({
+            name: file.name,
+            reason: message(error, '사진을 읽지 못했어요.'),
+            file,
+          });
         }
       }
-      const keyFor = (file) => fileKeys.get(file) ?? importFileKey(file);
-      const { pending, skipped } = partitionImport(chosen, savedKeys, keyFor);
-      if (!pending.length) {
+      const { pending, skipped } = partitionImport(hashable, savedKeys, (file) => fileKeys.get(file));
+      if (!pending.length && !failed.length) {
         say(describeSkippedImport(skipped));
         return;
       }
       for (const [index, file] of pending.entries()) {
         say(`사진을 보정하는 중… ${index + 1} / ${pending.length}`);
         try {
-          if (file.type && file.type !== 'application/octet-stream' && !file.type.startsWith('image/')) {
-            throw new Error('이미지 파일만 가져올 수 있어요.');
-          }
-          const count = await append(file, { mode, fileKey: fileKeys.get(file) });
-          savedKeys.add(keyFor(file));
+          const fileKey = fileKeys.get(file);
+          const count = await append(file, { mode, fileKey });
+          savedKeys.add(fileKey);
           noteSaved(count);
           pageCount += count;
           savedFiles += 1;
@@ -466,7 +484,7 @@ export function openScanner({ importOnly, append, onFinish, storageStatus, initi
         }
       }
       showImportResult({
-        attempted: pending.length,
+        attempted: chosen.length - skipped.length,
         savedFiles,
         failed,
         pageCount,

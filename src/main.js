@@ -2,7 +2,7 @@ import './style.css';
 import { applyOcrPatch, isEditedOcr, openConfirm, openExport, openRecognition, openRename } from './actions.js';
 import { openEditor } from './editor.js';
 import { buildModeChangePages, describeModeChange, restructurePagesForModeChange } from './mode-change.js';
-import { importFileFingerprint, openScanner } from './scanner.js';
+import { openScanner } from './scanner.js';
 import { collectOcrPages, normalized as normalize, ocrMatches, openLibrary, searchExcerpts } from './store.js';
 import { dialogHeader, icon, message, openDialog, requestDialogClose } from './ui.js';
 import { persistRequestMessage, readStorageStatus, requestPersistentStorage, summarizeStorage } from './storage.js';
@@ -284,7 +284,7 @@ function scan(doc, importOnly) {
         id: id(), blob,
         settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
       };
-      const importedFileKey = pixels ? undefined : (fileKey ?? await importFileFingerprint(blob));
+      const importedFileKey = pixels ? undefined : fileKey;
       const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => ({
         id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
         ...(importedFileKey ? { importedFileKey } : {}),

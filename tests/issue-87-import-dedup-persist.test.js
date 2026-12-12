@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { importFileFingerprint, importFileKey, partitionImport } from '../src/scanner.js';
 import { buildModeChangePages } from '../src/mode-change.js';
 
@@ -42,24 +43,56 @@ function startDistServer() {
   });
 }
 
-async function pngBuffer(color) {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
-    const bytes = await page.evaluate(async (fill) => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 40;
-      canvas.height = 40;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = fill;
-      ctx.fillRect(0, 0, 40, 40);
-      const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
-      return Array.from(new Uint8Array(await blob.arrayBuffer()));
-    }, color);
-    return Buffer.from(bytes);
-  } finally {
-    await browser.close();
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1);
+    }
   }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBytes = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), 0);
+  return Buffer.concat([len, typeBytes, data, crc]);
+}
+
+function pngBuffer(color) {
+  const hex = color.replace('#', '');
+  const r = Number.parseInt(hex.slice(0, 2), 16);
+  const g = Number.parseInt(hex.slice(2, 4), 16);
+  const b = Number.parseInt(hex.slice(4, 6), 16);
+  const width = 40;
+  const height = 40;
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const rowSize = 1 + width * 3;
+  const raw = Buffer.alloc(rowSize * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * rowSize;
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const px = rowStart + 1 + x * 3;
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 test('importFileFingerprint hashes file contents and falls back when crypto.subtle is unavailable', async () => {
@@ -69,14 +102,14 @@ test('importFileFingerprint hashes file contents and falls back when crypto.subt
   const fileA2 = { name: 'renamed.png', size: 6, lastModified: 2000, arrayBuffer: async () => bytesA.buffer.slice(0) };
   const fileB = { name: 'same.png', size: 6, lastModified: 1000, arrayBuffer: async () => bytesB.buffer.slice(0) };
 
-  const expectedA1 = `${importFileKey(fileA1)}\0sha256:${createHash('sha256').update(bytesA).digest('hex')}`;
-  const expectedA2 = `${importFileKey(fileA2)}\0sha256:${createHash('sha256').update(bytesA).digest('hex')}`;
-  const expectedB = `${importFileKey(fileB)}\0sha256:${createHash('sha256').update(bytesB).digest('hex')}`;
+  const expectedA1 = `sha256:${fileA1.size}:${createHash('sha256').update(bytesA).digest('hex')}`;
+  const expectedA2 = `sha256:${fileA2.size}:${createHash('sha256').update(bytesA).digest('hex')}`;
+  const expectedB = `sha256:${fileB.size}:${createHash('sha256').update(bytesB).digest('hex')}`;
 
   assert.equal(await importFileFingerprint(fileA1), expectedA1);
   assert.equal(await importFileFingerprint(fileA2), expectedA2);
   assert.equal(await importFileFingerprint(fileB), expectedB);
-  assert.notEqual(expectedA1, expectedA2);
+  assert.equal(expectedA1, expectedA2);
   assert.notEqual(expectedA1, expectedB);
 
   const originalCrypto = globalThis.crypto;
@@ -89,13 +122,19 @@ test('importFileFingerprint hashes file contents and falls back when crypto.subt
   }
 });
 
-test('partitionImport skips persisted keys from existing pages and handles legacy docs without importedFileKey', () => {
-  const fileA = { name: 'a.png', size: 100, lastModified: 1000 };
-  const fileB = { name: 'b.png', size: 200, lastModified: 2000 };
-  const legacyDoc = { pages: [{ id: 'p1' }, { id: 'p2', importedFileKey: importFileKey(fileA) }] };
+test('partitionImport skips persisted fingerprints from existing pages and handles legacy docs without importedFileKey', async () => {
+  const bytesA = new Uint8Array([1, 2, 3]);
+  const bytesB = new Uint8Array([4, 5, 6]);
+  const fileA = { name: 'a.png', size: 3, lastModified: 1000, arrayBuffer: async () => bytesA.buffer.slice(0) };
+  const fileB = { name: 'b.png', size: 3, lastModified: 2000, arrayBuffer: async () => bytesB.buffer.slice(0) };
+  const keyMap = new Map([
+    [fileA, await importFileFingerprint(fileA)],
+    [fileB, await importFileFingerprint(fileB)],
+  ]);
+  const legacyDoc = { pages: [{ id: 'p1' }, { id: 'p2', importedFileKey: keyMap.get(fileA) }] };
   const initialSavedKeys = legacyDoc.pages.map((page) => page.importedFileKey).filter(Boolean);
   const savedKeys = new Set(initialSavedKeys);
-  const { pending, skipped } = partitionImport([fileA, fileB], savedKeys);
+  const { pending, skipped } = partitionImport([fileA, fileB], savedKeys, (file) => keyMap.get(file));
   assert.deepEqual(skipped, [fileA]);
   assert.deepEqual(pending, [fileB]);
 });
@@ -218,6 +257,12 @@ test('different-folder files with identical name, size, and mtime but different 
     assert.equal(await page.locator('.page-thumb').count(), 2);
 
     await page.getByRole('button', { name: '사진 추가' }).click();
+    await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([pathA]);
+    await page.getByText('이미 저장한 파일 1개(same.png)는 다시 추가하지 않았어요.').waitFor();
+    assert.equal(await page.locator('.page-thumb').count(), 2);
+
+    const updatedMtime = new Date(1700000060000);
+    await utimes(pathA, updatedMtime, updatedMtime);
     await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([pathA]);
     await page.getByText('이미 저장한 파일 1개(same.png)는 다시 추가하지 않았어요.').waitFor();
     assert.equal(await page.locator('.page-thumb').count(), 2);
