@@ -757,13 +757,13 @@ export function openRecognition({ doc, page, save, onSaved }) {
   void refreshOcrResourceStatus();
 }
 
-export function summarizeExportOcr(pages) {
+export function summarizeExportOcr(pages, pageNumbers) {
   const total = pages.length;
-  const pageNumbers = [];
+  const recognizedPages = [];
   for (let i = 0; i < total; i++) {
-    if (pages[i]?.ocr?.text?.trim()) pageNumbers.push(i + 1);
+    if (pages[i]?.ocr?.text?.trim()) recognizedPages.push(pageNumbers?.[i] ?? (i + 1));
   }
-  return { total, recognized: pageNumbers.length, pageNumbers };
+  return { total, recognized: recognizedPages.length, pageNumbers: recognizedPages };
 }
 
 export function formatPageRanges(pageNumbers) {
@@ -793,7 +793,8 @@ export function parsePageSelectionInput(input, totalPages) {
   if (!trimmed) {
     return { indices: [], error: '내보낼 페이지를 1장 이상 선택해 주세요.' };
   }
-  const parts = trimmed.split(/[,\s]+/).filter(Boolean);
+  const normalized = trimmed.replace(/\s*([-~])\s*/g, '$1');
+  const parts = normalized.split(/[,\s]+/).filter(Boolean);
   const indices = [];
   const seen = new Set();
   for (const part of parts) {
@@ -838,8 +839,14 @@ function resolveSelectedIndices(doc, selectedIndices) {
 export function summarizeExportSelection(doc, selectedIndices) {
   const indices = resolveSelectedIndices(doc, selectedIndices);
   const selectedPages = indices.map((index) => doc.pages[index]);
-  const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages);
-  const orderLabel = indices.length ? indices.map((index) => `${index + 1}페이지`).join(' → ') : '선택한 페이지 없음';
+  const sourcePageNumbers = indices.map((index) => index + 1);
+  const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages, sourcePageNumbers);
+  const isAscending = sourcePageNumbers.every((num, pos) => pos === 0 || num > sourcePageNumbers[pos - 1]);
+  const orderLabel = !indices.length
+    ? '선택한 페이지 없음'
+    : isAscending
+      ? formatPageRanges(sourcePageNumbers)
+      : sourcePageNumbers.map((num) => `${num}페이지`).join(' → ');
   const ocrCoverage = !total
     ? '선택한 페이지 없음'
     : !recognized
@@ -864,7 +871,8 @@ export function summarizeExportSelection(doc, selectedIndices) {
 export function describeExportFormats(doc, selectedIndices) {
   const indices = resolveSelectedIndices(doc, selectedIndices);
   const selectedPages = indices.map((index) => doc.pages[index]);
-  const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages);
+  const sourcePageNumbers = indices.map((index) => index + 1);
+  const { total, recognized, pageNumbers } = summarizeExportOcr(selectedPages, sourcePageNumbers);
   const partial = recognized > 0 && recognized < total;
   const rangeText = partial ? formatPageRanges(pageNumbers) : '';
   const pdfSuffix = !recognized
@@ -881,7 +889,7 @@ export function describeExportFormats(doc, selectedIndices) {
       : partial
         ? `${total}장 중 ${recognized}장 (${rangeText})`
         : `전체 ${total}장 (페이지 번호 포함)`;
-  const allSelected = total === doc.pages.length;
+  const allSelected = indices.length === doc.pages.length && indices.every((index, pos) => index === pos);
   return {
     total,
     recognized,
@@ -989,6 +997,19 @@ export function openExport(doc, currentPage = null) {
   let pdfResourceState = 'checking';
   let pdfResourceRequest = 0;
 
+  function clearReady() {
+    if (url) {
+      URL.revokeObjectURL(url);
+      url = undefined;
+    }
+    file = undefined;
+    ready.hidden = true;
+    anchor.removeAttribute('href');
+    anchor.removeAttribute('download');
+    share.hidden = true;
+    status.textContent = '';
+  }
+
   function syncSelectionUi(errorMessage = '') {
     const nextFormats = describeExportFormats(doc, selectedIndices);
     const nextSummary = summarizeExportSelection(doc, selectedIndices);
@@ -1007,6 +1028,9 @@ export function openExport(doc, currentPage = null) {
       txt: nextFormats.txt,
     };
     const busy = dialog.hasAttribute('aria-busy');
+    for (const radio of scopeRadios) radio.disabled = busy;
+    if (rangeInput) rangeInput.disabled = busy;
+    for (const input of pageInputs) input.disabled = busy;
     for (const button of formats) {
       const format = button.dataset.format;
       const small = button.querySelector('small');
@@ -1027,6 +1051,7 @@ export function openExport(doc, currentPage = null) {
   for (const radio of scopeRadios) {
     radio.addEventListener('change', () => {
       if (!radio.checked) return;
+      clearReady();
       customPanel.hidden = radio.value !== 'custom';
       if (radio.value === 'all') {
         selectedIndices = doc.pages.map((_, index) => index);
@@ -1048,6 +1073,7 @@ export function openExport(doc, currentPage = null) {
   }
 
   rangeInput?.addEventListener('input', () => {
+    clearReady();
     const parsed = parsePageSelectionInput(rangeInput.value, totalPages);
     selectedIndices = parsed.indices;
     syncCheckboxesFromIndices();
@@ -1056,6 +1082,7 @@ export function openExport(doc, currentPage = null) {
 
   for (const input of pageInputs) {
     input.addEventListener('change', () => {
+      clearReady();
       selectedIndices = pageInputs
         .filter((item) => item.checked)
         .map((item) => Number(item.dataset.exportPage));
@@ -1114,8 +1141,7 @@ export function openExport(doc, currentPage = null) {
     ready.hidden = true;
     if (url) { URL.revokeObjectURL(url); url = undefined; }
     setBusy(dialog, true);
-    formats.forEach((item) => { item.disabled = true; });
-    applyPdfResourceState();
+    syncSelectionUi();
     status.textContent = '이 기기에서 파일을 만드는 중…';
     progress.textContent = '';
     try {

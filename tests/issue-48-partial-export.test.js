@@ -101,7 +101,7 @@ test('summarizeExportSelection and describeExportFormats reflect partial selecti
   const selection = summarizeExportSelection(doc, [0, 2]);
   assert.equal(selection.total, 2);
   assert.equal(selection.recognized, 2);
-  assert.equal(selection.orderLabel, '1페이지 → 3페이지');
+  assert.equal(selection.orderLabel, '1, 3페이지');
   assert.equal(selection.ocrCoverage, '선택한 2장 모두 텍스트 있음');
   assert.equal(selection.fileSummary, 'PDF 2장 · JPG ZIP 2장 · TXT 2장');
 
@@ -141,4 +141,35 @@ test('exportDocument exports only non-contiguous selected pages for TXT, JPG (ZI
 
   assert.deepEqual(doc.pages.map((p) => p.id), originalPageIds);
   assert.deepEqual(doc.pages.map((p) => p.ocr.text), originalTexts);
+});
+
+test('parsePageSelectionInput accepts spaces around range separators', () => {
+  assert.deepEqual(parsePageSelectionInput('1 - 3, 5 ~ 6', 6), { indices: [0, 1, 2, 4, 5], error: '' });
+});
+
+test('partial selection uses original document page numbers in summaries, TXT headers, and PDF font warnings', async () => {
+  const doc = makeSampleDoc();
+  doc.pages[0].ocr = { text: '' };
+  doc.pages[1].ocr = { text: '' };
+  doc.pages[2].ocr = { text: '한글 페이지 3 😀' };
+
+  const selection = summarizeExportSelection(doc, [0, 2]);
+  assert.deepEqual(selection.pageNumbers, [3]);
+  assert.match(selection.ocrCoverage, /3페이지/);
+
+  const formats = describeExportFormats(doc, [0, 2]);
+  assert.deepEqual(formats.pageNumbers, [3]);
+  assert.match(formats.pdfA4, /3페이지/);
+  assert.match(formats.txt, /3페이지/);
+
+  const reorderedFormats = describeExportFormats(doc, [2, 0, 1]);
+  assert.match(reorderedFormats.jpg, /선택한 순서대로 담은 ZIP/);
+
+  const txtResult = await exportDocument(doc, 'txt', undefined, { pageIndices: [0, 2] });
+  const txtContent = await txtResult.blob.text();
+  assert.match(txtContent, /\[3페이지\]/);
+  assert.doesNotMatch(txtContent, /\[2페이지\]/);
+
+  const pdfResult = await exportDocument(doc, 'pdf', undefined, { pageIndices: [0, 2] });
+  assert.deepEqual(pdfResult.textReport.unsupportedPages, [3]);
 });
