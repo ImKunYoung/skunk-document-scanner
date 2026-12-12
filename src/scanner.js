@@ -91,7 +91,7 @@ async function sha256Hex(buffer) {
 
 export async function importFileFingerprint(file) {
   const buffer = await file.arrayBuffer();
-  return `sha256:${file.size}:${await sha256Hex(buffer)}`;
+  return `sha256:${file.name}:${await sha256Hex(buffer)}`;
 }
 
 function isSupportedImageFile(file) {

@@ -99,17 +99,19 @@ test('importFileFingerprint hashes file contents and falls back when crypto.subt
   const bytesA = new Uint8Array([1, 2, 3, 4, 5, 6]);
   const bytesB = new Uint8Array([1, 2, 3, 4, 5, 7]);
   const fileA1 = { name: 'same.png', size: 6, lastModified: 1000, arrayBuffer: async () => bytesA.buffer.slice(0) };
+  const fileA1Mtime = { name: 'same.png', size: 6, lastModified: 2000, arrayBuffer: async () => bytesA.buffer.slice(0) };
   const fileA2 = { name: 'renamed.png', size: 6, lastModified: 2000, arrayBuffer: async () => bytesA.buffer.slice(0) };
   const fileB = { name: 'same.png', size: 6, lastModified: 1000, arrayBuffer: async () => bytesB.buffer.slice(0) };
 
-  const expectedA1 = `sha256:${fileA1.size}:${createHash('sha256').update(bytesA).digest('hex')}`;
-  const expectedA2 = `sha256:${fileA2.size}:${createHash('sha256').update(bytesA).digest('hex')}`;
-  const expectedB = `sha256:${fileB.size}:${createHash('sha256').update(bytesB).digest('hex')}`;
+  const expectedA1 = `sha256:${fileA1.name}:${createHash('sha256').update(bytesA).digest('hex')}`;
+  const expectedA2 = `sha256:${fileA2.name}:${createHash('sha256').update(bytesA).digest('hex')}`;
+  const expectedB = `sha256:${fileB.name}:${createHash('sha256').update(bytesB).digest('hex')}`;
 
   assert.equal(await importFileFingerprint(fileA1), expectedA1);
+  assert.equal(await importFileFingerprint(fileA1Mtime), expectedA1);
   assert.equal(await importFileFingerprint(fileA2), expectedA2);
   assert.equal(await importFileFingerprint(fileB), expectedB);
-  assert.equal(expectedA1, expectedA2);
+  assert.notEqual(expectedA1, expectedA2);
   assert.notEqual(expectedA1, expectedB);
 
   const originalCrypto = globalThis.crypto;
@@ -117,6 +119,13 @@ test('importFileFingerprint hashes file contents and falls back when crypto.subt
   try {
     assert.equal(await importFileFingerprint(fileA1), expectedA1);
     assert.equal(await importFileFingerprint(fileB), expectedB);
+    for (const length of [0, 50, 55, 56, 63, 64, 65, 70000]) {
+      const payload = new Uint8Array(length);
+      for (let i = 0; i < length; i += 1) payload[i] = (i * 31 + 7) & 0xff;
+      const file = { name: `len-${length}.bin`, size: length, lastModified: 1000, arrayBuffer: async () => payload.buffer.slice(0) };
+      const expected = `sha256:${file.name}:${createHash('sha256').update(payload).digest('hex')}`;
+      assert.equal(await importFileFingerprint(file), expected);
+    }
   } finally {
     Object.defineProperty(globalThis, 'crypto', { value: originalCrypto, configurable: true });
   }
@@ -203,6 +212,10 @@ test('reopening import dialog for the same document skips already-imported files
     await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([firstPath]);
     await page.getByText('파일 1개 중 1개를 저장했어요.').waitFor();
     await page.locator('dialog.scanner-dialog [data-done]').click();
+    await page.locator('.page-thumb').first().waitFor();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.locator('.page-thumb').first().waitFor();
 
     await page.getByRole('button', { name: '사진 추가' }).click();
     await page.locator('dialog.scanner-dialog input[type="file"]').setInputFiles([firstPath]);
