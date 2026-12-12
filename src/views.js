@@ -17,7 +17,7 @@ export function storagePanel(status, messageText = '') {
       <h2 id="storage-heading">브라우저 저장 상태</h2>
       <p><strong>예상 사용량</strong> ${escape(copy.usageLabel)}</p>
       <p><strong>${escape(copy.persistedLabel)}</strong> ${escape(copy.persistedDetail)}</p>
-      <p><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
+      <p role="status" aria-live="polite"><strong>오프라인</strong> ${escape(copy.offlineLabel)} 오프라인으로 다시 열 수 있는 것과 문서가 오래 보관되는 것은 별개예요.</p>
       ${copy.warningText ? `<p class="storage-warning">${escape(copy.warningText)}</p>` : ''}
       <p>${escape(copy.exportGuidance)}</p>
     </div></div>

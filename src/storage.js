@@ -24,6 +24,8 @@ export function isQuotaError(error) {
   return /quota/i.test(`${error.name ?? ''} ${error.message ?? ''}`);
 }
 
+const SW_STATES = new Set(['unknown', 'installing', 'failed', 'waiting', 'ready']);
+
 export function summarizeStorage(input = {}) {
   const estimate = input.estimate ?? null;
   const usage = nonNegativeFinite(input.usage ?? estimate?.usage);
@@ -33,7 +35,7 @@ export function summarizeStorage(input = {}) {
   const remaining = usage !== null && quota !== null ? Math.max(0, quota - usage) : null;
   const percentUsed = usage !== null && quota > 0 ? Math.min(100, usage / quota * 100) : null;
   const offlineReady = typeof input.offlineReady === 'boolean' ? input.offlineReady : null;
-  const swState = typeof input.swState === 'string' ? input.swState : 'unknown';
+  const swState = typeof input.swState === 'string' && SW_STATES.has(input.swState) ? input.swState : 'unknown';
   return {
     usage,
     quota,

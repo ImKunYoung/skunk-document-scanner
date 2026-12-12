@@ -434,6 +434,7 @@ app.addEventListener('click', async (event) => {
         button.disabled = true;
         button.textContent = '확인하는 중…';
         await refreshStorageStatus('저장 상태를 다시 확인했어요.');
+        if (swRegistration) await syncSwState(swRegistration);
         break;
       }
       case 'request-persist': {
@@ -448,7 +449,17 @@ app.addEventListener('click', async (event) => {
       }
       case 'retry-sw': {
         button.disabled = true;
-        await registerServiceWorker();
+        setSwStatus('installing', false);
+        if (swRegistration?.active) {
+          const repaired = await repairPrecache(swRegistration.active);
+          if (repaired === true) {
+            setSwStatus(swRegistration.waiting ? 'waiting' : 'ready', true);
+          } else {
+            await registerServiceWorker();
+          }
+        } else {
+          await registerServiceWorker();
+        }
         break;
       }
       case 'apply-sw-update': {
@@ -665,51 +676,74 @@ function setSwStatus(swState, offlineReady) {
   updateStoragePanel();
 }
 
-function verifyPrecache(worker) {
-  if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(false);
+function sendSwMessage(worker, type, timeoutMs = 8000) {
+  if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     const channel = new MessageChannel();
-    const timer = setTimeout(() => resolve(false), 3000);
+    const timer = setTimeout(() => resolve(null), timeoutMs);
     channel.port1.onmessage = (event) => {
       clearTimeout(timer);
       resolve(Boolean(event.data?.complete));
     };
     try {
-      worker.postMessage({ type: 'skunk:precache-status' }, [channel.port2]);
+      worker.postMessage({ type }, [channel.port2]);
     } catch {
       clearTimeout(timer);
-      resolve(false);
+      resolve(null);
     }
   });
+}
+
+function verifyPrecache(worker) {
+  return sendSwMessage(worker, 'skunk:precache-status');
+}
+
+function repairPrecache(worker) {
+  return sendSwMessage(worker, 'skunk:repair-precache', 15000);
+}
+
+async function applyPrecacheVerification(worker) {
+  const complete = await verifyPrecache(worker);
+  if (complete === null) {
+    setSwStatus('unknown', null);
+  } else {
+    setSwStatus(complete ? 'ready' : 'failed', complete);
+  }
 }
 
 async function syncSwState(registration) {
   if (!registration) return;
   if (registration.waiting) {
     const complete = registration.active ? await verifyPrecache(registration.active) : false;
-    setSwStatus('waiting', complete);
+    setSwStatus('waiting', complete === null ? null : complete);
     return;
   }
   if (registration.installing) {
     setSwStatus('installing', false);
     const worker = registration.installing;
-    worker.addEventListener('statechange', async () => {
+    const handleWorkerState = async () => {
       if (worker.state === 'installed') {
         if (navigator.serviceWorker.controller) {
           setSwStatus('waiting', storageStatus.offlineReady);
         } else {
-          const complete = await verifyPrecache(registration.active ?? worker);
-          setSwStatus(complete ? 'ready' : 'failed', complete);
+          await applyPrecacheVerification(registration.active ?? worker);
         }
-      } else if (worker.state === 'redundant' && !registration.active) {
-        setSwStatus('failed', false);
+      } else if (worker.state === 'redundant') {
+        if (registration.active) {
+          await applyPrecacheVerification(registration.active);
+        } else {
+          setSwStatus('failed', false);
+        }
       }
-    });
+    };
+    worker.addEventListener('statechange', handleWorkerState);
+    if (worker.state === 'installed' || worker.state === 'redundant') {
+      await handleWorkerState();
+    }
     return;
   }
   if (registration.active) {
-    const complete = await verifyPrecache(registration.active);
-    setSwStatus(complete ? 'ready' : 'failed', complete);
+    await applyPrecacheVerification(registration.active);
   }
 }
 
@@ -733,7 +767,12 @@ async function registerServiceWorker() {
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (applyingSwUpdate) window.location.reload();
+    if (applyingSwUpdate) {
+      window.location.reload();
+      return;
+    }
+    storageMessage = '다른 탭에서 새 버전이 적용되었어요. 현재 작업을 마친 뒤 새로고침하면 새 버전으로 전환돼요.';
+    updateStoragePanel();
   });
   void registerServiceWorker();
 }
