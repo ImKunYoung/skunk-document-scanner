@@ -277,7 +277,7 @@ function scan(doc, importOnly) {
   };
   document.addEventListener('click', noteExplicit, true);
   document.addEventListener('keydown', noteExplicit, true);
-  openScanner({ importOnly, storageStatus, async append(blob, { mode, pixels, corners }) {
+  openScanner({ importOnly, storageStatus, initialSavedKeys: (doc?.pages ?? []).map((page) => page.importedFileKey).filter(Boolean), async append(blob, { mode, pixels, corners, fileKey }) {
     const raw = pixels ?? await decodeImage(blob);
     try {
       const detected = corners === undefined ? detectDocument(raw, mode)?.corners : corners;
@@ -285,8 +285,10 @@ function scan(doc, importOnly) {
         id: id(), blob,
         settings: { mode, corners: detected ?? fullCorners(), split: null, straighten: true, filter: 'auto', turns: 0, erasures: [] },
       };
+      const importedFileKey = pixels ? undefined : fileKey;
       const pages = await Promise.all(renderPages(raw, source.settings).map(async (canvas, side) => ({
         id: id(), sourceId: source.id, side, width: canvas.width, height: canvas.height, image: await canvasBlob(canvas), ocr: null,
+        ...(importedFileKey ? { importedFileKey } : {}),
       })));
       const receiving = target ?? { id: id(), title: newTitle(blob), createdAt: Date.now(), pages: [] };
       target = await appendDoc(receiving, pages, { source });
