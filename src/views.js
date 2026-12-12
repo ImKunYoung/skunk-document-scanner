@@ -22,6 +22,8 @@ export function storagePanel(status, messageText = '') {
       <p>${escape(copy.exportGuidance)}</p>
     </div></div>
     <div class="storage-panel-actions">
+      ${copy.swUpdateWaiting ? '<button type="button" class="button primary" data-action="apply-sw-update">새 버전 적용하기</button>' : ''}
+      ${copy.canRetrySw ? '<button type="button" class="button secondary" data-action="retry-sw">오프라인 설치 다시 시도</button>' : ''}
       ${copy.canRequestPersist ? '<button type="button" class="button secondary" data-action="request-persist">지속 저장 요청하기</button>' : ''}
       <button type="button" class="button quiet" data-action="refresh-storage">저장 상태 다시 확인</button>
       <p class="inline-message" role="status" tabindex="-1" data-storage-message>${escape(messageText)}</p>

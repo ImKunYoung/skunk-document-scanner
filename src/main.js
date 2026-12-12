@@ -33,7 +33,9 @@ let pendingEditor;
 let historyPop = false;
 let explicitClose = false;
 let privateLabel = '이 브라우저에 저장';
-let storageStatus = summarizeStorage({ offlineReady: null });
+let storageStatus = summarizeStorage({ offlineReady: null, swState: 'unknown' });
+let swRegistration = null;
+let applyingSwUpdate = false;
 let storageMessage = '';
 let toastTimer;
 let pageZoom = { scale: 1, x: 0, y: 0 };
@@ -145,7 +147,7 @@ async function refreshStorageStatus(messageText = '') {
   const hadFocus = panel?.contains(document.activeElement) ?? false;
   if (!messageText) storageMessage = '';
   const next = await readStorageStatus(undefined, storageStatus.offlineReady);
-  storageStatus = summarizeStorage({ ...next, offlineReady: storageStatus.offlineReady });
+  storageStatus = summarizeStorage({ ...next, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
   if (nav === navigation) storageMessage = messageText;
   updateStoragePanel(hadFocus);
 }
@@ -439,9 +441,22 @@ app.addEventListener('click', async (event) => {
         button.disabled = true;
         button.textContent = '요청하는 중…';
         const result = await requestPersistentStorage(undefined, storageStatus.offlineReady);
-        storageStatus = summarizeStorage({ ...result.status, offlineReady: storageStatus.offlineReady });
+        storageStatus = summarizeStorage({ ...result.status, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
         if (nav === navigation) storageMessage = persistRequestMessage(result.granted);
         updateStoragePanel(true);
+        break;
+      }
+      case 'retry-sw': {
+        button.disabled = true;
+        await registerServiceWorker();
+        break;
+      }
+      case 'apply-sw-update': {
+        if (swRegistration?.waiting) {
+          applyingSwUpdate = true;
+          button.disabled = true;
+          swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
         break;
       }
       case 'clear-search': {
@@ -636,7 +651,7 @@ async function boot() {
     library = await openLibrary({ onBlocked: showBlocked });
     summaries = new Map((await library.list()).map((doc) => [doc.id, doc]));
     const nextStorage = await readStorageStatus(undefined, storageStatus.offlineReady);
-    storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady });
+    storageStatus = summarizeStorage({ ...nextStorage, offlineReady: storageStatus.offlineReady, swState: storageStatus.swState });
     await openDocument(routeId(), true);
   } catch {
     showStartupError();
@@ -645,12 +660,80 @@ async function boot() {
 
 await boot();
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register(new URL('./sw.js', document.baseURI)).then(() => navigator.serviceWorker.ready).then(() => {
-    storageStatus = summarizeStorage({ ...storageStatus, offlineReady: true });
-    updateStoragePanel();
-  }).catch(() => {
-    storageStatus = summarizeStorage({ ...storageStatus, offlineReady: false });
-    updateStoragePanel();
+function setSwStatus(swState, offlineReady) {
+  storageStatus = summarizeStorage({ ...storageStatus, swState, offlineReady });
+  updateStoragePanel();
+}
+
+function verifyPrecache(worker) {
+  if (!worker || typeof MessageChannel === 'undefined') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(false), 3000);
+    channel.port1.onmessage = (event) => {
+      clearTimeout(timer);
+      resolve(Boolean(event.data?.complete));
+    };
+    try {
+      worker.postMessage({ type: 'skunk:precache-status' }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve(false);
+    }
   });
+}
+
+async function syncSwState(registration) {
+  if (!registration) return;
+  if (registration.waiting) {
+    const complete = registration.active ? await verifyPrecache(registration.active) : false;
+    setSwStatus('waiting', complete);
+    return;
+  }
+  if (registration.installing) {
+    setSwStatus('installing', false);
+    const worker = registration.installing;
+    worker.addEventListener('statechange', async () => {
+      if (worker.state === 'installed') {
+        if (navigator.serviceWorker.controller) {
+          setSwStatus('waiting', storageStatus.offlineReady);
+        } else {
+          const complete = await verifyPrecache(registration.active ?? worker);
+          setSwStatus(complete ? 'ready' : 'failed', complete);
+        }
+      } else if (worker.state === 'redundant' && !registration.active) {
+        setSwStatus('failed', false);
+      }
+    });
+    return;
+  }
+  if (registration.active) {
+    const complete = await verifyPrecache(registration.active);
+    setSwStatus(complete ? 'ready' : 'failed', complete);
+  }
+}
+
+async function registerServiceWorker() {
+  if (!import.meta.env.PROD || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+  setSwStatus('installing', false);
+  try {
+    const registration = await navigator.serviceWorker.register(new URL('./sw.js', document.baseURI));
+    swRegistration = registration;
+    if (!registration._skunkUpdateBound) {
+      registration._skunkUpdateBound = true;
+      registration.addEventListener('updatefound', () => {
+        void syncSwState(registration);
+      });
+    }
+    await syncSwState(registration);
+  } catch {
+    setSwStatus('failed', false);
+  }
+}
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (applyingSwUpdate) window.location.reload();
+  });
+  void registerServiceWorker();
 }
