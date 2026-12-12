@@ -40,6 +40,10 @@ let pageZoom = { scale: 1, x: 0, y: 0 };
 let pageZoomPageId;
 const pagePinch = createPinchController({
   getState: () => pageZoom,
+  getCenter: () => {
+    const rect = app.querySelector('[data-page-viewport]')?.getBoundingClientRect();
+    return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+  },
   apply: ({ scale, x, y }) => {
     pageZoom.scale = scale;
     pageZoom.x = x;
@@ -217,6 +221,7 @@ function panPageZoom(dx, dy) {
 }
 
 function render() {
+  pagePinch.reset();
   const { doc, page } = current();
   document.title = doc ? `${doc.title} — 스컹크 스캔` : '스컹크 스캔 — 내 보관함';
   if (doc) {

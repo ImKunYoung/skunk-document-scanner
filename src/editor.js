@@ -43,6 +43,10 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
   const createStagePinch = (name) => createPinchController({
     getState: () => zooms[name],
+    getCenter: () => {
+      const rect = stageForZoom(name)?.getBoundingClientRect();
+      return rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined;
+    },
     apply: ({ scale, x, y }) => {
       zooms[name].scale = scale;
       zooms[name].x = x;
@@ -540,6 +544,8 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   }
 
   function showTab(next) {
+    pinches.crop.reset();
+    pinches.result.reset();
     tab = next;
     crop.hidden = next !== 'crop';
     cropControls.hidden = next !== 'crop';
@@ -612,7 +618,11 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
     }, { passive: false });
   }
   window.addEventListener('resize', applyEditorZooms);
-  dialog.addEventListener('close', () => window.removeEventListener('resize', applyEditorZooms), { once: true });
+  dialog.addEventListener('close', () => {
+    pinches.crop.reset();
+    pinches.result.reset();
+    window.removeEventListener('resize', applyEditorZooms);
+  }, { once: true });
 
   dialog.addEventListener('click', (event) => {
     const button = event.target.closest('button');
