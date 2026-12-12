@@ -40,6 +40,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   const renderCache = createRenderCache();
   let previewGeneration = 0;
   let editorPanDrag = null;
+  let handleDrag = null;
   const zooms = { crop: { scale: 1, x: 0, y: 0 }, result: { scale: 1, x: 0, y: 0 } };
   const createStagePinch = (name) => createPinchController({
     getState: () => zooms[name],
@@ -271,10 +272,21 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
 
   function startStagePan(event, name) {
     if (working) return;
-    if (!event.target.closest?.('button') && pinches[name].down(event)) {
+    if (!event.target.closest?.('button:not(.corner-handle)') && pinches[name].down(event)) {
       if (editorPanDrag) {
         editorPanDrag.stage.classList.remove('dragging');
         editorPanDrag = null;
+      }
+      if (name === 'crop' && handleDrag) {
+        if (handleDrag.handle.hasPointerCapture?.(handleDrag.pointerId)) {
+          handleDrag.handle.releasePointerCapture(handleDrag.pointerId);
+        }
+        if (handleDrag.moved) {
+          settings.corners[handleDrag.index] = handleDrag.origin;
+          autoSplit = handleDrag.autoSplit;
+          refresh();
+        }
+        handleDrag = null;
       }
       return;
     }
@@ -546,6 +558,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   function showTab(next) {
     pinches.crop.reset();
     pinches.result.reset();
+    handleDrag = null;
     tab = next;
     crop.hidden = next !== 'crop';
     cropControls.hidden = next !== 'crop';
@@ -570,9 +583,26 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
       if (working || event.button !== 0 || pinches.crop.active()) return;
       selectCorner(index, true);
       handle.setPointerCapture(event.pointerId);
+      handleDrag = {
+        handle,
+        pointerId: event.pointerId,
+        index,
+        origin: { ...settings.corners[index] },
+        autoSplit,
+        moved: false,
+      };
     });
     handle.addEventListener('pointermove', (event) => {
-      if (!working && !pinches.crop.active() && handle.hasPointerCapture(event.pointerId)) setPoint(event, index);
+      if (!working && !pinches.crop.active() && handleDrag?.pointerId === event.pointerId && handle.hasPointerCapture(event.pointerId)) {
+        handleDrag.moved = true;
+        setPoint(event, index);
+      }
+    });
+    handle.addEventListener('pointerup', (event) => {
+      if (handleDrag?.pointerId === event.pointerId) handleDrag = null;
+    });
+    handle.addEventListener('pointercancel', (event) => {
+      if (handleDrag?.pointerId === event.pointerId) handleDrag = null;
     });
     handle.addEventListener('click', () => {
       if (!working) selectCorner(index, true);
@@ -621,6 +651,7 @@ export async function openEditor({ source, side, isCurrent, save, onSaved, modeC
   dialog.addEventListener('close', () => {
     pinches.crop.reset();
     pinches.result.reset();
+    handleDrag = null;
     window.removeEventListener('resize', applyEditorZooms);
   }, { once: true });
 

@@ -236,3 +236,119 @@ test('touch pinch zooms editor crop stage without moving handles and fit resets 
   assert.equal(await dialog.locator('[data-zoom-level]').textContent(), '100%');
   assert.deepEqual(errors, []);
 });
+
+test('two-finger pinch starting on a corner handle zooms without moving the handle', async (t) => {
+  const { page, cdp, errors } = await startTouchApp(t);
+  await importSingleMarker(page);
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('[data-tab="crop"]').click();
+  const stage = dialog.locator('.crop-stage');
+  await stage.waitFor();
+
+  const handle = dialog.locator('[data-corner="0"]');
+  const handleBefore = await handle.evaluate((el) => ({
+    left: el.style.left,
+    top: el.style.top,
+  }));
+  const handleBox = await handle.boundingBox();
+  const stageBox = await stage.boundingBox();
+  assert.ok(handleBox);
+  assert.ok(stageBox);
+
+  const p1Start = { x: Math.round(handleBox.x + handleBox.width / 2), y: Math.round(handleBox.y + handleBox.height / 2), id: 1 };
+  const p1Moved = { x: p1Start.x + 8, y: p1Start.y + 8, id: 1 };
+  const p2Start = { x: Math.round(stageBox.x + stageBox.width * 0.7), y: Math.round(stageBox.y + stageBox.height * 0.7), id: 2 };
+
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p1Start] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [p1Moved] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p1Moved, p2Start] });
+  for (const step of [0.35, 0.7, 1]) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [
+        p1Moved,
+        { x: Math.round(p2Start.x + 120 * step), y: Math.round(p2Start.y + 120 * step), id: 2 },
+      ],
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+
+  const zoomText = await dialog.locator('[data-zoom-level]').textContent();
+  const zoomPercent = Number.parseInt(zoomText || '100', 10);
+  assert.ok(zoomPercent > 150, `expected editor zoom > 150%, got ${zoomText}`);
+
+  const handleAfter = await handle.evaluate((el) => ({
+    left: el.style.left,
+    top: el.style.top,
+  }));
+  assert.deepEqual(handleAfter, handleBefore);
+  assert.deepEqual(errors, []);
+});
+
+test('two-finger pinch still works after first finger moves at 100% zoom', async (t) => {
+  const { page, cdp, errors } = await startTouchApp(t);
+  await importSingleMarker(page);
+
+  const viewport = page.locator('[data-page-viewport]');
+  const box = await viewport.boundingBox();
+  assert.ok(box);
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+
+  const p1Start = { x: Math.round(cx - 20), y: Math.round(cy), id: 1 };
+  const p1Moved = { x: Math.round(cx - 50), y: Math.round(cy - 25), id: 1 };
+  const p2Start = { x: Math.round(cx + 20), y: Math.round(cy), id: 2 };
+
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p1Start] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [p1Moved] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p1Moved, p2Start] });
+  for (const step of [0.35, 0.7, 1]) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [
+        { x: Math.round(p1Moved.x - 60 * step), y: p1Moved.y, id: 1 },
+        { x: Math.round(p2Start.x + 60 * step), y: p2Start.y, id: 2 },
+      ],
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+
+  const docZoomText = await page.locator('[data-zoom-level]').textContent();
+  const docZoomPercent = Number.parseInt(docZoomText || '100', 10);
+  assert.ok(docZoomPercent > 150, `expected document zoom > 150%, got ${docZoomText}`);
+
+  await page.getByRole('button', { name: '자르기 · 보정' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('[data-tab="crop"]').click();
+  const stage = dialog.locator('.crop-stage');
+  await stage.waitFor();
+  const stageBox = await stage.boundingBox();
+  assert.ok(stageBox);
+  const scx = stageBox.x + stageBox.width / 2;
+  const scy = stageBox.y + stageBox.height / 2;
+
+  const sp1Start = { x: Math.round(scx - 15), y: Math.round(scy), id: 3 };
+  const sp1Moved = { x: Math.round(scx - 45), y: Math.round(scy - 20), id: 3 };
+  const sp2Start = { x: Math.round(scx + 15), y: Math.round(scy), id: 4 };
+
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [sp1Start] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [sp1Moved] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [sp1Moved, sp2Start] });
+  for (const step of [0.35, 0.7, 1]) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [
+        { x: Math.round(sp1Moved.x - 55 * step), y: sp1Moved.y, id: 3 },
+        { x: Math.round(sp2Start.x + 55 * step), y: sp2Start.y, id: 4 },
+      ],
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+
+  const editorZoomText = await dialog.locator('[data-zoom-level]').textContent();
+  const editorZoomPercent = Number.parseInt(editorZoomText || '100', 10);
+  assert.ok(editorZoomPercent > 150, `expected editor zoom > 150%, got ${editorZoomText}`);
+  assert.deepEqual(errors, []);
+});
